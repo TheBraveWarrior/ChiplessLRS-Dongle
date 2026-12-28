@@ -118,6 +118,8 @@ with Wi-Fi around, and telemetry on:
 | Longest gap in 75 seconds | 24 ms |
 | Link quality sent to the transmitter | 100 in 91% of the answers, lowest 96 |
 
+In a later test at close range with telemetry off, all 8625 packets in 35 seconds were received.
+
 ## Limitations
 
 - It was tested with **one board and one transmitter**. Other combinations may need changes.
