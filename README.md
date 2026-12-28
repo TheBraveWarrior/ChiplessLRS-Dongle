@@ -24,6 +24,10 @@ It combines two projects:
 
 ## What you need
 
+<img src="docs/esp32-s3-n16r8.jpg" alt="Black ESP32-S3 development board with an ESP32-S3-WROOM-1 N16R8 module, an RGB LED and two USB-C ports" width="300" />
+
+*The board used for all tests: an ESP32-S3-WROOM-1 N16R8 module. The white square at the lower left is the RGB LED.*
+
 - An ESP32-S3 board with **8 MB of octal PSRAM** and native USB, such as an ESP32-S3-N16R8 board or a Seeed Studio
   XIAO ESP32-S3. The firmware does not start on boards without PSRAM or with quad PSRAM (the "R2" modules).
 - A 2.4 GHz transmitter with ExpressLRS 3.x, set to:
@@ -157,6 +161,7 @@ Write `build-joystick/esp_sdr.bin` to 0x10000 as above.
 | --- | --- |
 | [esp-sdr-main/](esp-sdr-main/) | Firmware source. The joystick is in `main/targets/esp32s3/`, its decoder in `main/targets/esp32c3/` |
 | [release/](release/) | Firmware images |
+| [docs/](docs/) | Picture for this page |
 | [esp32c3-reader/](esp32c3-reader/) | Live radio reader for a computer with an ESP32-C3, unchanged from ChiplessLRS |
 
 ## Credits
