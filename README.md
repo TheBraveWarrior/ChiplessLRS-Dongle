@@ -1,202 +1,179 @@
-<div align="center">
-  <img src="assets/logo.webp" alt="Hoarder Aerospace ChiplessLRS animated logo" width="640" />
+# ChiplessLRS-Dongle
 
-  <p><strong>An ExpressLRS receiver with no radio chip</strong></p>
-  <p>An ESP32 receives ExpressLRS 2.4 GHz packets with its own Wi-Fi radio.<br>The XIAO ESP32-S3 is a USB joystick for simulators or drives six servos, the ESP32-C3 SuperMini feeds a flight controller.</p>
+**A USB joystick for FPV simulators that receives ExpressLRS with nothing but an ESP32-S3.**
 
-  <p>
-    <a href="https://www.youtube.com/@hoardersam10"><img src="https://img.shields.io/badge/YouTube-Channel-FF0000?logo=youtube&amp;logoColor=white" alt="YouTube channel" /></a>
-    <img src="https://img.shields.io/badge/chip-ESP32--S3%20%7C%20ESP32--C3-111111" alt="ESP32-S3 and ESP32-C3" />
-    <img src="https://img.shields.io/badge/input-ELRS%203.x-6f42c1" alt="ELRS 3.x" />
-    <img src="https://img.shields.io/badge/output-USB%20joystick%20%7C%20PWM%20%7C%20CRSF-orange" alt="USB joystick, PWM and CRSF" />
-  </p>
+There is no ExpressLRS receiver and no LoRa chip. The ESP32-S3 records raw samples with its own
+2.4 GHz Wi-Fi radio, decodes the ExpressLRS packets in software and appears on the computer as a
+game controller.
 
-  <p>
-    <img src="assets/banner.jpg" alt="A standard ExpressLRS receiver with two chips next to ChiplessLRS on a XIAO ESP32-S3 with one chip" width="100%" />
-  </p>
+It combines two projects:
 
-  <p><strong>The only hardware you need:</strong> <a href="https://link.amazon/B0fY0fiEX">Seeed Studio XIAO ESP32-S3 on Amazon</a>, or an <a href="https://tinyurl.com/C3superminii">ESP32-C3 SuperMini</a> board</p>
-</div>
+- **[ChiplessLRS](https://github.com/HoarderSam/ChiplessLRS)** by HoarderSam (Hoarder Aerospace), which
+  made ExpressLRS reception with the ESP32's own radio work. This repository is a modified version of it,
+  and most of the code is theirs.
+- **[ELRS-Dongle](https://github.com/peburke/ELRS-Dongle)** by Peter Burke, a USB joystick with an ESP32-S3 and
+  a normal ExpressLRS receiver. The axis layout and the signal loss behavior come from a modified version of it.
 
----
+> [!WARNING]
+> **For simulators only.** Do not use this to control a real aircraft, or anything else that can hurt someone.
 
-## What it is
+> [!WARNING]
+> **Telemetry makes the board transmit, and that has not been measured.** It uses undocumented functions of the
+> chip. Neither the transmit power nor unwanted emissions were checked, and nothing here is certified. Telemetry
+> is therefore off until you switch it on. You are responsible for following the radio rules where you live.
 
-ExpressLRS receivers normally pair a microcontroller with a dedicated LoRa radio chip.
-ChiplessLRS has none: the ESP32 captures raw samples from its own 2.4 GHz Wi-Fi receiver,
-demodulates the LoRa packets in software and follows the transmitter's frequency hopping.
+## What you need
 
-There are three versions:
+- An ESP32-S3 board with **8 MB of octal PSRAM** and native USB, such as an ESP32-S3-N16R8 board or a Seeed Studio
+  XIAO ESP32-S3. The firmware does not start on boards without PSRAM or with quad PSRAM (the "R2" modules).
+- A 2.4 GHz transmitter with ExpressLRS 3.x, set to:
 
-| | Servo PWM | CRSF | USB joystick |
-| --- | --- | --- | --- |
-| Board | XIAO ESP32-S3 | ESP32-C3 SuperMini | XIAO ESP32-S3 |
-| Output | Channels 1 to 6 as 50 Hz servo PWM | CRSF to a flight controller, all 12 channels | USB game controller with all 12 channels, for FPV simulators |
-| Signal loss | Servos go to the failsafe positions below | CRSF channels stop, so the flight controller applies its failsafe | After a second the sticks go to the middle, throttle and switches low |
-| Telemetry to the radio | None, it only receives | Link quality, signal strength and SNR | None, it only receives |
-| Telemetry ratio it was tested with | 1:2 | 1:64 | 1:64 |
-
-CRSF output for the ESP32-S3 is planned.
-
-**Transmitter settings:** ExpressLRS 3.x, 2.4 GHz, 250 Hz packet rate, Wide switch mode, and the
-telemetry ratio from the table.
-
-## Wiring
-
-### ESP32-S3: servos
-
-| Channel | XIAO pin | On signal loss |
-| --- | --- | --- |
-| 1 | D0 | 1500 µs |
-| 2 | D1 | 1500 µs |
-| 3 (throttle) | D2 | 988 µs |
-| 4 | D3 | 1500 µs |
-| 5 | D4 | 1500 µs |
-| 6 | D5 | 1500 µs |
-
-Power the servos from their own 5 V supply and connect its ground to the XIAO's GND.
-
-### ESP32-C3: flight controller
-
-| SuperMini pin | Flight controller |
+| Setting | Value |
 | --- | --- |
-| 5V | 5V |
-| G | GND |
-| TX or 21 (GPIO21) | RX pad of a free UART |
-| RX or 20 (GPIO20) | TX pad of the same UART |
+| Packet rate | 250 Hz. Others, including the F and D rates, are not supported |
+| Switch mode | Hybrid is tested. Wide is supported but was not tested with this version |
+| Telemetry ratio | 1:64 is tested |
 
-## Flash your own board
-
-### In your browser
-
-Open the **[ChiplessLRS web flasher](https://hoardersam.github.io/ChiplessLRS/)**
-
-### With esptool
+## Flash it
 
 1. Install esptool: `pip install esptool`
-2. Plug in the board over USB-C and flash the full image (replace COM4 with your port).
-   ESP32-S3, USB joystick:
+2. Hold BOOT while you plug the board in at its native USB port (often labeled "USB", not "UART" or "COM").
+3. Write the full image, with your port instead of COM4. This also erases a stored binding phrase:
 
    ```
-   python -m esptool --chip esp32s3 --port COM4 write-flash 0x0 release/ChiplessLRS-joystick-full.bin
+   python -m esptool --chip esp32s3 --port COM4 write-flash 0x0 release/ChiplessLRS-Dongle-full.bin
    ```
 
-   ESP32-S3, servo PWM:
-
-   ```
-   python -m esptool --chip esp32s3 --port COM4 write-flash 0x0 release/ChiplessLRS-full.bin
-   ```
-
-   ESP32-C3:
-
-   ```
-   python -m esptool --chip esp32c3 --port COM4 write-flash 0x0 release/ChiplessLRS-C3-full.bin
-   ```
-
-3. Open a serial terminal on the same port, with newline line endings, and enter your binding phrase.
-   The USB joystick has a new port number:
+4. Unplug the board and plug it in again. It now has another port number.
+5. Open a serial terminal on that port, with newline line endings, and enter the binding phrase of your transmitter:
 
    ```
    ELRSPHRASE your binding phrase
    ```
 
-   The board answers `OK`. Switch on your transmitter: the LED should light up within about 20 seconds.
+   The board answers `OK`. About 10 seconds after the last command it starts to receive.
+6. Calibrate the controller in your simulator.
 
-To update later without losing your binding, flash only the app:
-`write-flash 0x10000 release/ChiplessLRS-app.bin`, or `ChiplessLRS-joystick-app.bin` for the USB joystick
-and `ChiplessLRS-C3-app.bin` for the ESP32-C3. The two ESP32-S3 versions can replace each other this way.
+To update later and keep the binding, send `BOOTLOADER` over the serial port and write only the app:
 
-esptool can't restart a board that runs the USB joystick firmware. Send it the serial command
-`BOOTLOADER` first, or hold the B (BOOT) button while plugging it in. It then has another port number.
+```
+python -m esptool --chip esp32s3 --port COM4 write-flash 0x10000 release/ChiplessLRS-Dongle-app.bin
+```
 
-| Serial command | What it does |
+`release/SHA256SUMS` has the checksums of both files.
+
+## Axes
+
+| Channel (EdgeTX order) | Axis |
+| --- | --- |
+| 1 roll | X |
+| 2 pitch | Y |
+| 3 throttle | Z |
+| 4 yaw | Rx |
+| 5 AUX1, usually arm | Ry |
+| 6 AUX2 | Rz |
+| 7 AUX3 | Slider |
+| 8 AUX4 | Dial |
+
+There are eight buttons, because some games ignore controllers without any. They are never pressed.
+
+One second after the last packet, throttle goes low and everything else goes to the middle, the arm switch too.
+
+## Status LED
+
+On boards with an RGB LED (WS2812) on GPIO 48, it uses the colors of an ExpressLRS receiver:
+
+| LED | Meaning |
+| --- | --- |
+| Rainbow | Starting, or not connected to a computer |
+| Two short orange flashes, pause | No binding phrase stored |
+| Orange, half a second on and off | Searching, no signal |
+| Dim blue | Signal found, not confirmed yet |
+| Blue | Connected at 250 Hz |
+| Off | Paused by a serial command, for about 10 seconds |
+
+Some boards have it on GPIO 38. Set `ELRS_RGB_LED_GPIO` with `idf.py menuconfig` and build the firmware yourself.
+The single-color LED of the XIAO (GPIO 21) lights up while there is a signal.
+
+## Serial commands
+
+| Command | What it does |
 | --- | --- |
 | `ELRSPHRASE <phrase>` | Store the binding phrase |
 | `ELRSUID?` | Is a binding stored? |
 | `ELRSUID CLEAR` | Forget the binding |
-| `ELRSTLM ON`, `ELRSTLM OFF`, `ELRSTLM?` | ESP32-C3 only: send telemetry to the radio, on by default |
-| `BOOTLOADER` | USB joystick only: restart, ready for flashing |
-| `ELRSOUT?` | Answers `ELRSOUT JOYSTICK` on the USB joystick, `ERR command` on the others |
+| `ELRSTLM ON`, `ELRSTLM OFF`, `ELRSTLM?` | Telemetry: link quality and signal strength for the transmitter. **Off by default, see the warning above** |
+| `BOOTLOADER` | Restart, ready for flashing |
+
+Without telemetry the transmitter never shows a connection. The joystick works anyway.
+
+## What was measured
+
+With one ESP32-S3-N16R8, one transmitter (ExpressLRS 3.x, 250 Hz, Hybrid, 1:64) about a meter away on a desk
+with Wi-Fi around, and telemetry on:
+
+| | |
+| --- | --- |
+| Joystick reports at the computer | About 242 per second, of 242 possible |
+| Longest gap in 75 seconds | 24 ms |
+| Link quality sent to the transmitter | 100 in 91% of the answers, lowest 96 |
+
+## Limitations
+
+- It was tested with **one board and one transmitter**. Other combinations may need changes.
+- **Range was not measured.** The link held while the transmitter was carried around, but expect less range than with
+  a real receiver. There was no side by side comparison with one.
+- Only ExpressLRS 3.x at 250 Hz.
+- For the first 10 to 15 seconds after connecting with telemetry, the transmitter can use half of the packets for its
+  own data. The sticks then update about 110 times per second.
+- The firmware relies on undocumented parts of the chip and of Espressif's Wi-Fi library, and is tied to ESP-IDF 6.2.
+- The servo (PWM) and ESP32-C3 (CRSF) versions of ChiplessLRS are still in the source and compile, but were **not run**
+  with the changes made here. For those, use [ChiplessLRS](https://github.com/HoarderSam/ChiplessLRS).
+
+## What is different from ChiplessLRS
+
+- **Every packet at 250 Hz** on the ESP32-S3: a shorter recording, decoded while the rest still arrives.
+- **Gain set between packets.** The automatic gain of the chip is made for Wi-Fi and also changes within a packet. In
+  a test that alternated between the two, it received 96.5% of the packets, and fixed gains 99.96 to 100%.
+- **Better timing and error correction:** late packets after telemetry are found, and damaged ones are decoded with the
+  certainty of each bit.
+- **Telemetry** on the ESP32-S3.
+- 16-bit axes in the layout of the dongle, its behavior on signal loss, and the RGB LED.
 
 ## Build it yourself
 
-Install [ESP-IDF 6.2](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/get-started/),
-then in `esp-sdr-main`, for the ESP32-S3 with servo PWM:
-
-```
-idf.py -DIDF_TARGET=esp32s3 "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.iqb" build
-```
-
-Flash `build/esp_sdr.bin` to 0x10000 as above. The second defaults file turns on the PSRAM that
-the receiver needs.
-
-For the ESP32-S3 as a USB joystick:
+Install [ESP-IDF 6.2](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/get-started/), then in
+`esp-sdr-main`:
 
 ```
 idf.py -B build-joystick -DSDKCONFIG=build-joystick/sdkconfig -DIDF_TARGET=esp32s3 "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.iqb;sdkconfig.defaults.joystick" build
 ```
 
-Flash `build-joystick/esp_sdr.bin` to 0x10000.
-
-For the ESP32-C3:
-
-```
-idf.py -B build-c3 -DSDKCONFIG=build-c3/sdkconfig -DIDF_TARGET=esp32c3 build
-```
-
-Flash `build-c3/esp_sdr.bin` to 0x10000. The released C3 image was built with GCC 14 and newlib.
-The toolchain that ESP-IDF 6.2 installs has not been tried for it.
-
-<details>
-<summary>SHA-256 of the images</summary>
-
-```
-93376cc2ed2fd93e1a2f4dee7ede65d705feb7c4b27597714725733faddcb2ee  ChiplessLRS-joystick-full.bin
-c669e05d508a81fc2b539dbfdbab22808522f701d2e1242d67c01899e201c422  ChiplessLRS-joystick-app.bin
-ee1547ec67fb52654dfa293538c6572a6b395d1d78405980713d8c1ee29c98d5  ChiplessLRS-full.bin
-cf287cb85936b996e94e2df30f5042a0e76fd1404f9d8ab05ee547104ca0d7d7  ChiplessLRS-app.bin
-5e7168b3e89ad702f47a1e8ece6214ceb2889310ca89b69397f33fbd8bf02773  ChiplessLRS-C3-full.bin
-2be4faac0e59e69ee478c38ba3c9b236cacc4f65937914d80aa356e9d9e1ce05  ChiplessLRS-C3-app.bin
-b0aac73e99674fa29ca8e73e65267ca94f5e78094e3c3725e6aec245d51193f3  ChiplessLRS-boot.bin
-7f87c8866046fee9ff45e6bbf67c6afa0a3eaaacbcf838a7f852970e66f161f9  ChiplessLRS-C3-boot.bin
-```
-
-The two `boot` files are the first 36 KB of the full images, the bootloader and partition table. The web
-flasher writes them with an update.
-</details>
-
-## Reading a radio with an ESP32-C3
-
-[![ESP32-C3 reader receiving a LiteRadio 3](esp32c3-reader/docs/demo.webp)](esp32c3-reader/)
-
-[esp32c3-reader/](esp32c3-reader/) shows a radio's sticks, switches and raw packets live on a computer.
-It is a bench tool, separate from the receivers described here.
-
-## Repository
+Write `build-joystick/esp_sdr.bin` to 0x10000 as above.
 
 | Folder | Contents |
 | --- | --- |
-| [esp-sdr-main/](esp-sdr-main/) | Firmware source; the receivers are in `main/targets/esp32s3/` and `main/targets/esp32c3/` |
+| [esp-sdr-main/](esp-sdr-main/) | Firmware source. The joystick is in `main/targets/esp32s3/`, its decoder in `main/targets/esp32c3/` |
 | [release/](release/) | Firmware images |
-| [web/](web/) | Browser flasher, published to GitHub Pages; preview it with `python web/serve.py` |
-| [esp32c3-reader/](esp32c3-reader/) | Live radio reader with raw packets and a simulated drone, for a computer with an ESP32-C3. Tested with a LiteRadio 3 |
+| [esp32c3-reader/](esp32c3-reader/) | Live radio reader for a computer with an ESP32-C3, unchanged from ChiplessLRS |
 
 ## Credits
 
-Built on [ESP-SDR](https://espargos.net/espsdr/) by ESPARGOS, which turns the ESP32's Wi-Fi
-receiver into a software-defined radio. The protocol follows the
-[ExpressLRS](https://github.com/ExpressLRS/ExpressLRS) 3.5.5 source, and the LoRa coding tables
-were checked against [gr-lora_sdr](https://github.com/tapparelj/gr-lora_sdr). The USB joystick uses
-[TinyUSB](https://github.com/hathach/tinyusb) (MIT license). The ESP32-C3 receiver
-records with the two-bank method of the [ESP32-C3 reader](esp32c3-reader/) by misaelzapata, and its
-transmitter follows the register use of [esp32-iq-tx](https://github.com/whstudio123/esp32-iq-tx).
-ChiplessLRS is not affiliated with the ExpressLRS project.
+- [ChiplessLRS](https://github.com/HoarderSam/ChiplessLRS) by HoarderSam: the receiver this is built on
+- [ELRS-Dongle](https://github.com/peburke/ELRS-Dongle) by Peter Burke (public domain): the dongle
+- [ESP-SDR](https://espargos.net/espsdr/) by ESPARGOS: turns the ESP32's Wi-Fi receiver into a software-defined radio
+- [ExpressLRS](https://github.com/ExpressLRS/ExpressLRS): the protocol, and the LED colors
+- [gr-lora_sdr](https://github.com/tapparelj/gr-lora_sdr): the LoRa coding tables were checked against it
+- [TinyUSB](https://github.com/hathach/tinyusb) (MIT license): USB
+- The [ESP32-C3 reader](esp32c3-reader/) by misaelzapata: the two-bank recording method
+- [esp32-iq-tx](https://github.com/whstudio123/esp32-iq-tx): the register use of the transmitter
 
-Developed with help from ChatGPT Codex and Claude.
+This project is not affiliated with ExpressLRS, HoarderSam, ESPARGOS or Espressif.
 
-As an Amazon Associate I earn from qualifying purchases.
+The changes were largely written by Claude (Anthropic) and tested on real hardware by the owner of this repository.
+ChiplessLRS was developed with help from ChatGPT Codex and Claude.
 
 ## License
 
-GPL-3.0, see [LICENSE](LICENSE). ESP-SDR is licensed under the GPL-3.0,
-and ChiplessLRS is a modified version of it, changed in December 2026, under the same license.
+GPL-3.0, see [LICENSE](LICENSE). ESP-SDR and ChiplessLRS are licensed under the GPL-3.0. This is a modified version of
+ChiplessLRS, changed in December 2026, under the same license.
