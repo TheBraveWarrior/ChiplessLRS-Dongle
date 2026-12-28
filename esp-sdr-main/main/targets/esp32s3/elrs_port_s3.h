@@ -7,10 +7,12 @@
 #include "usb_joystick.h"
 #include "lora_c3.h"
 #include "lora_tx.h"
+#include "rgb_led.h"
 
 /* User LED of the Seeed Studio XIAO ESP32S3, lit when low. */
 #define FOLLOW_LED_GPIO    21
 #define FOLLOW_OTG         1
+#define follow_status      rgb_led_status
 #define FOLLOW_CAN_ANSWER  true
 #define FOLLOW_ANSWER_DEFAULT false /* transmitting was not measured, so it has to be chosen */
 #define FOLLOW_AHEAD       1     /* tuning takes 0.8 ms, more than decoding leaves */

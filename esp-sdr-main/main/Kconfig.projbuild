@@ -18,6 +18,14 @@ menu "ExpressLRS receiver"
                 sdkconfig.defaults.joystick, which also moves the console off USB.
     endchoice
 
+    config ELRS_RGB_LED_GPIO
+        int "GPIO of an RGB LED (WS2812) for the state of the link, -1 for none"
+        depends on ELRS_OUTPUT_JOYSTICK
+        range -1 48
+        default 48
+        help
+            48 on most ESP32-S3 development boards, 38 on some.
+
     config ESP_SDR_USB_OTG
         bool
         help

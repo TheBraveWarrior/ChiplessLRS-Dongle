@@ -2,6 +2,7 @@
 #include "sdkconfig.h"
 #if CONFIG_ESP_SDR_USB_OTG
 #include "usb_joystick.h"
+#include "rgb_led.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -188,6 +189,7 @@ void usb_joystick_poll(void) {
     const bool mounted = tud_mounted();
     if (mounted && !was_mounted) pending = true; /* the host starts with the current position */
     was_mounted = mounted;
+    rgb_led_poll();
     push();
     if (starts && esp_timer_get_time() > STABLE_US) starts = 0;
     probe_poll();

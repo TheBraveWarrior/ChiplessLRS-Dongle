@@ -24,10 +24,12 @@
 #define FOLLOW_LED_GPIO   8 /* user LED of the common ESP32-C3 SuperMini boards, lit when low */
 #define FOLLOW_OTG        0
 #define FOLLOW_CAN_ANSWER true
+#define FOLLOW_ANSWER_DEFAULT true
 #define FOLLOW_AHEAD      0
 #define OUTPUT_ERROR      "ERR uart\n"
 #define FOLLOW_GAIN       0 /* the automatic one of the chip */
 static bool follow_chip_gain(int index) { return index < 0; }
+#define follow_status(s)  ((void)0) /* no RGB LED */
 static void output_poll(void) {}
 static void output_end(void) {}
 static void follow_chip_tune(unsigned channel) {
@@ -110,6 +112,7 @@ static void follow_pump(follow_t *f) {
 }
 static void follow_led(const follow_t *f, bool on) {
     if (f->led_ours) gpio_set_level(FOLLOW_LED_GPIO, !on);
+    if (!on) follow_status(RGB_SEARCHING);
 }
 static void follow_watchdog(follow_t *f, bool on) {
     wdt_hal_init(&f->watchdog, WDT_RWDT, 0, false);
@@ -523,6 +526,7 @@ static bool follow_track(follow_t *f, int64_t end) {
         received_here++;
         heard = f->heard_us = received;
         follow_led(f, true);
+        follow_status(received_here < FOLLOW_TRIAL ? RGB_TENTATIVE : RGB_CONNECTED);
         if ((p.data[0] & 3) == 0) {
             /* Without the packet counter the switch in this packet is unknown. */
             uint16_t fresh[ELRS_CHANNELS] = {0};
@@ -628,6 +632,7 @@ static const char *follow_run(const uint8_t uid[4], unsigned seconds) {
 #endif
     }
     memset(f->sequence, 0, sizeof(f->sequence));
+    follow_status(RGB_OFF);
     if (f->led_ours) gpio_set_direction(FOLLOW_LED_GPIO, GPIO_MODE_DISABLE);
     frequency_mhz = old_mhz;
     rx_ready = false;
@@ -659,6 +664,9 @@ static bool elrs_follow_command(const char *line) {
 /* burst_serial_idle: receive with the stored UID until a host sends something. */
 static void elrs_autostart(void) {
     uint8_t uid[4];
-    if (elrs_uid_load(uid)) (void)follow_run(uid, 0);
+    if (elrs_uid_load(uid))
+        (void)follow_run(uid, 0);
+    else
+        follow_status(RGB_UNBOUND);
     memset(uid, 0, sizeof(uid));
 }

@@ -54,9 +54,9 @@ if(IDF_TARGET STREQUAL "esp32s3")
     # The USB joystick follows the link with the capture and decoder of the ESP32-C3.
     list(APPEND target_includes "targets/esp32c3")
     list(APPEND sources "targets/esp32c3/lora_c3.c")
-    list(APPEND sources "common/ring_capture.c" "${target_dir}/lora_rx.c" "${target_dir}/elrs_link.c" "${target_dir}/joystick_report.c" "${target_dir}/usb_joystick.c" "${target_dir}/s3_fft_rnd.S" "${target_dir}/s3_unpack.S" "${target_dir}/s3_core1.S" "${target_dir}/s3_firdot.S")
+    list(APPEND sources "common/ring_capture.c" "${target_dir}/lora_rx.c" "${target_dir}/elrs_link.c" "${target_dir}/joystick_report.c" "${target_dir}/usb_joystick.c" "${target_dir}/rgb_led.c" "${target_dir}/s3_fft_rnd.S" "${target_dir}/s3_unpack.S" "${target_dir}/s3_core1.S" "${target_dir}/s3_firdot.S")
     # SPEC-mode FFT; bundled copy in components/esp-dsp, the component manager stays disabled.
-    list(APPEND dependencies esp-dsp esp_psram esp_driver_ledc esp_hal_wdt)
+    list(APPEND dependencies esp-dsp esp_psram esp_driver_ledc esp_driver_rmt esp_hal_wdt)
     # Only linked with CONFIG_ESP_SDR_USB_OTG.
     list(APPEND dependencies esp_hal_usb tinyusb_s3)
     list(APPEND fragments "${target_dir}/linker.lf")
