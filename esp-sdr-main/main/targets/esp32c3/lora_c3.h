@@ -35,5 +35,9 @@ bool lora_find(const uint32_t *iq, uint32_t n, int32_t boundary, lora_packet_t *
 /* Decode a packet that starts within about 12 chips of p->start and has p->cfo. Updates both.
  * The record must begin before the upchirps that follow the downchirps, 18.25 symbols in. */
 bool lora_track(const uint32_t *iq, uint32_t n, lora_packet_t *p);
+/* The same in two steps, for a record that is still growing: what the first n samples hold, which
+ * must include the second upchirp, and then the rest. */
+void lora_track_begin(const uint32_t *iq, uint32_t n, lora_packet_t *p);
+bool lora_track_end(const uint32_t *iq, uint32_t n, lora_packet_t *p);
 /* The data symbols of a packet, the inverse of the decoding. */
 void lora_encode(const uint8_t data[LORA_BYTES], uint8_t symbols[LORA_DATA]);

@@ -5,9 +5,9 @@
  *   REPLUG <delay s> <count> <every s>  disconnect for half a second, while the receiver runs
  *   CRASH                            panic, to test usb_joystick_guard()
  *   TESTUID <8 hex digits>           UID for automatic reception, in RAM only (elrs_follow.h)
- *   DEAF <delay s> <length s>        ignore all packets for a while (elrs_follow.h)
+ *   DEAF <delay s> <length s>        ignore all packets for a while (elrs_c3.h, elrs_follow.h)
  *
- * The four spare bits of a report count the reports. */
+ * Buttons 5 to 8 count the reports. */
 #ifdef JOYSTICK_PROBE
 static struct {
     volatile uint32_t setups, resets;

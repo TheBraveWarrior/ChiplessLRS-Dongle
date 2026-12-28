@@ -1,5 +1,5 @@
-/* ELRSHOP for the ESP32-C3: follow an ExpressLRS 3.x transmitter at 250 Hz. Included by
- * receiver.c. The commands, replies and automatic start are those of the ESP32-S3
+/* ELRSHOP for the ESP32-C3, and for the ESP32-S3 as a USB joystick (elrs_port_s3.h): follow an
+ * ExpressLRS 3.x transmitter at 250 Hz. Included by receiver.c. The commands, replies and automatic start are those of the ESP32-S3
  * (elrs_follow.h), except that only SF6 is supported. The channels go to a flight controller
  * as CRSF (elrs_output.h).
  *
@@ -13,9 +13,27 @@
  *   ELRSTLM OFF   only receive */
 #include "elrs_link.h"
 #include "elrs_uid.h"
-#include "elrs_output.h"
 #include "lora_c3.h"
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "elrs_port_s3.h"
+#else
+#include "elrs_output.h"
 #include "lora_tx.h"
+#define FOLLOW_LED_GPIO   8 /* user LED of the common ESP32-C3 SuperMini boards, lit when low */
+#define FOLLOW_OTG        0
+#define FOLLOW_CAN_ANSWER true
+#define FOLLOW_AHEAD      0
+#define OUTPUT_ERROR      "ERR uart\n"
+static void output_poll(void) {}
+static void output_end(void) {}
+static void follow_chip_tune(unsigned channel) {
+    phy_set_freq(2396 + channel, 400);
+    rom_pbus_workmode();
+    rom_pbus_xpd_tx_off();
+    rom_pbus_xpd_rx_on(1);
+    rom_set_rxclk_en(1);
+}
+#endif
 #include "driver/gpio.h"
 #include "hal/wdt_hal.h"
 #include "soc/rtc.h"
@@ -48,8 +66,6 @@
  * which moves a slot by 0.0169 time units. Without this the 16 ppm of a tested board lose the
  * packets after half a second of dropout. */
 #define FOLLOW_DRIFT     17      /* time units * 1024 per slot and 1/256 bin */
-/* User LED of the common ESP32-C3 SuperMini boards, lit when low. The XIAO has none. */
-#define FOLLOW_LED_GPIO  8
 
 typedef struct {
     const uint8_t *uid;
@@ -69,12 +85,14 @@ typedef struct {
     int64_t heard_us;
     int32_t level, share; /* running means of lora_packet_t.level and .quality, times 256 */
     unsigned retune_us, startup_us;
+    int64_t tuned_us;
     unsigned slots, tried, valid, failed, locks, retune_max, startup_max, capture_us, decode_us, answers;
-    int64_t acquire_us, busy_us, track_us;
+    int64_t acquire_us, busy_us, track_us, decode_sum;
 } follow_t;
 static follow_t follow;
 
 static void follow_pump(follow_t *f) {
+    output_poll();
     unsigned at = f->tail % FOLLOW_QUEUE, n = f->head - f->tail;
     if (n > FOLLOW_QUEUE - at) n = FOLLOW_QUEUE - at;
     if (n > 63) n = 63; /* never a full packet, which would need an empty one after it */
@@ -109,6 +127,9 @@ static void follow_settings(follow_t *f, const uint8_t *d) {
 }
 /* Has the host asked to stop? An automatic run leaves the input to the command parser. */
 static bool follow_stop(const follow_t *f) {
+#if FOLLOW_OTG
+    if (!usb_joystick_mounted()) return true; /* a host that starts over needs prompt answers */
+#endif
     return f->automatic ? burst_serial_waiting() : burst_serial_stop_requested();
 }
 static void follow_line(follow_t *f, const char *s, unsigned n) {
@@ -125,12 +146,12 @@ static void follow_tune(follow_t *f, unsigned channel) {
     if (channel == f->channel) return;
     const int64_t begin = esp_timer_get_time();
     f->channel = (uint8_t)channel;
-    phy_set_freq(2396 + channel, 400);
-    rom_pbus_workmode();
-    rom_pbus_xpd_tx_off();
-    rom_pbus_xpd_rx_on(1);
-    rom_set_rxclk_en(1);
+    follow_chip_tune(channel);
+#if FOLLOW_AHEAD
+    f->tuned_us = esp_timer_get_time(); /* follow_receive waits for the rest */
+#else
     esp_rom_delay_us(FOLLOW_SETTLE_US);
+#endif
     const unsigned us = (unsigned)(esp_timer_get_time() - begin);
     if (us > f->retune_max) f->retune_max = us;
     if (us < 3000) f->retune_us = (7 * f->retune_us + us + 4) / 8;
@@ -167,14 +188,59 @@ static int64_t follow_next(follow_t *f) {
     }
 }
 
+/* The samples are in memory: tune for the next packet, so that the PLL settles during decoding. */
+static void follow_ahead(follow_t *f) {
+    uint8_t nonce = f->nonce, index = f->index;
+    do {
+        if (++nonce % FOLLOW_HOP == 0) index = (index + 1) % ELRS_HOPS;
+    } while (follow_silent(f, nonce));
+    follow_tune(f, f->sequence[index]);
+}
+
+#ifdef JOYSTICK_PROBE
+/* DEAF, see joystick_probe.h. */
+static int64_t deaf_from, deaf_until;
+#define FOLLOW_DEAF (esp_timer_get_time() >= deaf_from && esp_timer_get_time() < deaf_until)
+static bool follow_probe_command(const char *line) {
+    unsigned from, length;
+    if (sscanf(line, "DEAF %u %u", &from, &length) != 2) return false;
+    deaf_from = esp_timer_get_time() + (int64_t)from * 1000000;
+    deaf_until = deaf_from + (int64_t)length * 1000000;
+    reply("OK\n");
+    return true;
+}
+#else
+#define FOLLOW_DEAF false
+#endif
+
+/* Decode the first half of a record while the second is being recorded. */
+typedef struct {
+    int64_t t;
+    lora_packet_t *packet;
+} half_t;
+static void IRAM_ATTR __attribute__((unused)) follow_half(const capture_t *c, void *arg) {
+    const half_t *h = arg;
+    h->packet->start = (int32_t)(h->t - c->start_us * LORA_US);
+    lora_track_begin(CAPTURE_IQ, CAPTURE_READY, h->packet);
+}
+
 /* Receive the packet expected at f->t on the tuned channel. Returns -1, or its slot as elrs_check. */
-static int follow_receive(follow_t *f, int64_t when, lora_packet_t *p) {
+static int follow_receive(follow_t *f, int64_t when, lora_packet_t *p, bool ahead) {
     capture_t c;
+    if (when < f->tuned_us + FOLLOW_SETTLE_US) when = f->tuned_us + FOLLOW_SETTLE_US;
     do follow_pump(f);
     while (esp_timer_get_time() < when);
     const int64_t begin = esp_timer_get_time();
+#if FOLLOW_AHEAD
+    half_t h = {.t = f->t, .packet = p};
+    *p = (lora_packet_t){.cfo = f->cfo};
+    capture_run_half(FOLLOW_PAIRS, &c, follow_half, &h);
+#else
     capture_run(FOLLOW_PAIRS, &c);
+#endif
     const int64_t done = esp_timer_get_time();
+    if (FOLLOW_AHEAD && ahead) follow_ahead(f);
+    const int64_t tuned = esp_timer_get_time();
     f->tried++;
     const unsigned startup = (unsigned)(c.start_us - begin);
     if (startup > f->startup_max) f->startup_max = startup;
@@ -182,8 +248,13 @@ static int follow_receive(follow_t *f, int64_t when, lora_packet_t *p) {
     if (done - begin > f->capture_us) f->capture_us = (unsigned)(done - begin);
     int slot = -1;
     if (c.pairs) {
+#if FOLLOW_AHEAD
+        const bool found = lora_track_end(CAPTURE_IQ, c.pairs, p);
+#else
         *p = (lora_packet_t){.start = (int32_t)(f->t - c.start_us * LORA_US), .cfo = f->cfo};
-        if (lora_track(CAPTURE_IQ, c.pairs, p) && !p->failed) slot = elrs_check(p->data, f->uid, FOLLOW_HOP);
+        const bool found = lora_track(CAPTURE_IQ, c.pairs, p);
+#endif
+        if (found && !p->failed && !FOLLOW_DEAF) slot = elrs_check(p->data, f->uid, FOLLOW_HOP);
     } else
         f->failed++;
     /* RC packets are keyed with their place in the dwell, sync packets carry the counter. */
@@ -198,7 +269,8 @@ static int follow_receive(follow_t *f, int64_t when, lora_packet_t *p) {
         }
     }
     const int64_t end = esp_timer_get_time();
-    if (end - done > f->decode_us) f->decode_us = (unsigned)(end - done);
+    if (end - tuned > f->decode_us) f->decode_us = (unsigned)(end - tuned);
+    f->decode_sum += end - tuned;
     f->busy_us += end - begin;
     if (slot < 0) return -1;
     f->cfo = p->cfo;
@@ -262,7 +334,7 @@ static bool follow_place(follow_t *f) {
         passed = f->index;
         f->index = (uint8_t)((passed + places[at]) % ELRS_HOPS);
         follow_tune(f, f->sequence[f->index]);
-        if (follow_receive(f, when, &p) >= 0) {
+        if (follow_receive(f, when, &p, false) >= 0) {
             f->t += p.start / 2;
             hits++;
         } else if (!hits || ++misses > 2) {
@@ -290,6 +362,11 @@ static bool follow_acquire(follow_t *f, int64_t end) {
         if (now >= end || follow_stop(f)) break;
         follow_feed(f);
         follow_pump(f);
+#if FOLLOW_OTG
+        /* A request to USB has several steps, which captures would delay. */
+        for (const int64_t limit = now + 1000000; usb_joystick_busy() && esp_timer_get_time() < limit;)
+            usb_joystick_poll();
+#endif
         output_link(f->heard_us, follow_dbm(f), f->quality, follow_snr(f));
         if (rx_recalibration_stale()) {
             rx_ready = false;
@@ -297,6 +374,7 @@ static bool follow_acquire(follow_t *f, int64_t end) {
         }
         prepare_rx();
         follow_tune(f, ELRS_SYNC_CHANNEL);
+        while (esp_timer_get_time() < f->tuned_us + FOLLOW_SETTLE_US) {}
         capture_run(FOLLOW_LOOK, &c);
         if (!c.pairs || !lora_preamble(CAPTURE_IQ, c.pairs, &boundary)) continue;
         /* The rest of this packet still has its sync word and data to come. */
@@ -307,7 +385,7 @@ static bool follow_acquire(follow_t *f, int64_t end) {
             continue;
         }
         if (!lora_find(CAPTURE_IQ, c.pairs, boundary + (int32_t)(looked - c.start_us) * LORA_US, &p)) continue;
-        if (p.failed) continue;
+        if (p.failed || FOLLOW_DEAF) continue;
         const uint8_t *d = p.data;
         const int slot = elrs_check(d, f->uid, FOLLOW_HOP);
         if (slot < 0) continue;
@@ -362,7 +440,7 @@ static bool follow_track(follow_t *f, int64_t end) {
         }
         f->busy_us += esp_timer_get_time() - now;
         lora_packet_t p;
-        const bool good = follow_receive(f, when, &p) >= 0;
+        const bool good = follow_receive(f, when, &p, true) >= 0;
         f->quality = (uint8_t)(f->quality + good - f->history[f->history_at]);
         f->history[f->history_at] = good;
         f->history_at = (uint8_t)((f->history_at + 1) % sizeof(f->history));
@@ -420,7 +498,7 @@ static bool elrs_telemetry_save(bool on) {
     nvs_close(nvs);
     return e == ESP_OK;
 }
-static bool elrs_telemetry_command(const char *line) {
+static bool __attribute__((unused)) elrs_telemetry_command(const char *line) {
     if (!strcmp(line, "ELRSTLM?"))
         reply(elrs_telemetry_load() ? "ELRSTLM ON\n" : "ELRSTLM OFF\n");
     else if (!strcmp(line, "ELRSTLM ON") || !strcmp(line, "ELRSTLM OFF"))
@@ -439,8 +517,8 @@ static const char *follow_run(const uint8_t uid[4], unsigned seconds) {
     f->startup_us = 60;
     f->denominator = 1;
     f->automatic = !seconds;
-    f->telemetry = elrs_telemetry_load();
-    if (!output_begin()) return "ERR uart\n";
+    f->telemetry = FOLLOW_CAN_ANSWER && elrs_telemetry_load();
+    if (!output_begin()) return OUTPUT_ERROR;
     lora_init();
     follow_watchdog(f, true);
     /* Leave the pin alone if a GPIO command drives it. */
@@ -454,6 +532,7 @@ static const char *follow_run(const uint8_t uid[4], unsigned seconds) {
     prepare_rx();
     const int64_t end = seconds ? esp_timer_get_time() + (int64_t)seconds * 1000000 : INT64_MAX;
     while (follow_acquire(f, end) && follow_track(f, end)) {}
+    output_end();
     follow_watchdog(f, false);
     if (f->automatic) {
         if (f->midline) (void)burst_serial_try_send("\n", 1);
@@ -461,10 +540,20 @@ static const char *follow_run(const uint8_t uid[4], unsigned seconds) {
         const int64_t deadline = esp_timer_get_time() + 500000;
         while (f->head != f->tail && esp_timer_get_time() < deadline) follow_pump(f);
         char h[160];
-        snprintf(h, sizeof(h), "HOPEND %u %u %u %u %u %u %u %u %u %u %u %u\n", f->slots, f->tried, f->valid, f->failed,
+        snprintf(h, sizeof(h), "HOPEND %u %u %u %u %u %u %u %u %u %u %u %u %u\n", f->slots, f->tried, f->valid, f->failed,
                  f->locks, (unsigned)(f->acquire_us / 1000), f->retune_max, f->startup_max, f->capture_us, f->decode_us,
-                 f->track_us ? (unsigned)(100 * f->busy_us / f->track_us) : 0, f->answers);
+                 f->track_us ? (unsigned)(100 * f->busy_us / f->track_us) : 0, f->answers,
+                 f->tried ? (unsigned)(f->decode_sum / f->tried) : 0);
         reply(h);
+#ifdef LORA_PROFILE
+        extern uint32_t lora_cycles[4], lora_wrong;
+        const unsigned n = f->tried ? f->tried : 1;
+        snprintf(h, sizeof(h), "PROFILE us per packet: sums %u chirp %u fft %u search %u, wrong %u\n",
+                 (unsigned)(lora_cycles[0] / n / 240), (unsigned)(lora_cycles[1] / n / 240),
+                 (unsigned)(lora_cycles[2] / n / 240), (unsigned)(lora_cycles[3] / n / 240), (unsigned)lora_wrong);
+        reply(h);
+        memset(lora_cycles, 0, sizeof(lora_cycles));
+#endif
     }
     memset(f->sequence, 0, sizeof(f->sequence));
     if (f->led_ours) gpio_set_direction(FOLLOW_LED_GPIO, GPIO_MODE_DISABLE);

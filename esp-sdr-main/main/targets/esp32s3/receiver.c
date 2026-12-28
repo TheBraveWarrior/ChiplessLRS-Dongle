@@ -32,7 +32,10 @@
 #include "rx_lo.h"
 #include "esp_rom_sys.h"
 #include "ring_capture.h"
-#if CONFIG_SPIRAM
+/* The joystick follows the link with the decoder of the ESP32-C3, which keeps up with every packet
+ * and needs no PSRAM. The servo output has the buffered one. */
+#define ELRS_FAST CONFIG_ELRS_OUTPUT_JOYSTICK
+#if CONFIG_SPIRAM && !ELRS_FAST
 #include "lora_rx.h"
 #endif
 
@@ -258,7 +261,7 @@ static void ring_send_capture(const ring_result_t *r, unsigned rate) {
         if (n > head) (void)send_bytes(p, (n - head) * 4);
     }
 }
-#if CONFIG_SPIRAM
+#if CONFIG_SPIRAM && !ELRS_FAST
 /* ELRS reply: "ELRSDATA packets unusable pairs center_khz sf start_us acquisition_us decode_us",
  * then one line per usable packet: "P start hex symbols fixed cfo level" (lora_rx.h). */
 #define ELRS_MAX_PACKETS 16u
@@ -291,7 +294,10 @@ static void elrs_send(const int8_t *iq, unsigned pairs, unsigned sf, int center_
     }
 }
 #endif
-#if CONFIG_SPIRAM
+#if ELRS_FAST
+#include "c3_capture.h"
+#include "elrs_c3.h"
+#elif CONFIG_SPIRAM
 /* Memory for decoding at this spreading factor, 0 if that is not possible. */
 static size_t elrs_scratch(unsigned sf) {
 #if CONFIG_ESP_SDR_USB_OTG
@@ -302,7 +308,7 @@ static size_t elrs_scratch(unsigned sf) {
 #include "elrs_follow.h"
 #endif
 static bool ring_command(const char *line) {
-    unsigned decode_sf = 0;
+    unsigned decode_sf __attribute__((unused)) = 0;
     unsigned ms, rate, stride, upf, mode, units, nfft, sflag = 0, n;
     char extra;
     int k;
@@ -471,7 +477,7 @@ static bool ring_command(const char *line) {
         c.iq_shift = nf == 2 ? fields[1] : 6;
         c.iq_rot = true;
         tag = "IQB";
-#if CONFIG_SPIRAM
+#if CONFIG_SPIRAM && !ELRS_FAST
     } else if (!strncmp(line, "ELRS ", 5)) {
         /* ELRS ms sf [shift]: an IQB capture decoded on the chip. */
         unsigned fields[3];
@@ -563,7 +569,7 @@ static bool ring_command(const char *line) {
             snprintf(h, sizeof(h), "ERR %s %u %u %u %u\n", tag, (unsigned)r.status, (unsigned)r.detail,
                      (unsigned)r.drops, (unsigned)r.abandoned);
             reply(h);
-#if CONFIG_SPIRAM
+#if CONFIG_SPIRAM && !ELRS_FAST
         } else if (decode_sf) {
             elrs_send((const int8_t *)c.iq_buffer, c.duration_ms * 2000u, decode_sf,
                       (int)frequency_mhz * 1000 + s3_fofs + 4000, r.start_us, (unsigned)r.elapsed_us);

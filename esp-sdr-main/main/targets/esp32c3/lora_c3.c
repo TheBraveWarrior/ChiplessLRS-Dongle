@@ -12,6 +12,16 @@
 #else
 #define IRAM_ATTR
 #endif
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "s3_chips.h"
+#endif
+#ifdef LORA_PROFILE
+#include "esp_cpu.h"
+uint32_t lora_cycles[4], lora_wrong; /* sums, blanking and chirp, FFT, search */
+#define MARK(n) (lora_cycles[n] += esp_cpu_get_cycle_count() - mark, mark = esp_cpu_get_cycle_count())
+#else
+#define MARK(n) ((void)0)
+#endif
 
 #define CHIPS   64
 #define TURN    1024 /* table steps in a circle */
@@ -50,7 +60,7 @@ void lora_init(void) {
 }
 
 /* Decimation in frequency: natural order in, bit-reversed out. Inputs below 4096. */
-static void IRAM_ATTR fft64(ci32_t *x) {
+static void IRAM_ATTR __attribute__((unused)) fft64(ci32_t *x) {
     for (int half = 32, stride = 1; half >= 4; half >>= 1, stride <<= 1)
         for (int k = 0; k < half; k++) {
             const int32_t wr = twiddle[k * stride].re, wi = twiddle[k * stride].im;
@@ -73,6 +83,30 @@ static void IRAM_ATTR fft64(ci32_t *x) {
     }
 }
 
+#if CONFIG_IDF_TARGET_ESP32S3
+/* The vector FFT divides by 64, so its input is 4 times larger to give the results of fft64 / 16. */
+extern int16_t *dsps_fft_w_table_sc16; /* filled by ring_capture_init */
+extern int s3_fft2r_sc16_rnd(int16_t *data, int n, int16_t *w);
+typedef ci16_t bin_t;
+/* Time for a better filter, with the weights 1 2 2 2 1 for the groups of four samples, and for a
+ * blanking limit that bursts do not raise. Of 813 packets near Wi-Fi these found 761, without
+ * them 640. */
+#define WEIGHTED     1
+#define ROBUST       1
+#define LEVEL_ZERO   674
+#define CHIRP_SHIFT  12
+#define BIN(v)       (v)
+#define transform(x) ((void)s3_fft2r_sc16_rnd(&(x)->re, CHIPS, dsps_fft_w_table_sc16))
+#else
+typedef ci32_t bin_t;
+#define WEIGHTED     0
+#define ROBUST       0
+#define LEVEL_ZERO   609
+#define CHIRP_SHIFT  14
+#define BIN(v)       ((v) >> 4)
+#define transform(x) fft64(x)
+#endif
+
 static uint32_t root(uint32_t v) {
     uint32_t r = 0;
     for (uint32_t bit = 1u << 30; bit; bit >>= 2) {
@@ -87,6 +121,12 @@ static uint32_t root(uint32_t v) {
 static inline int32_t size(ci32_t v) { /* magnitude within 7% */
     const int32_t a = v.re < 0 ? -v.re : v.re, b = v.im < 0 ? -v.im : v.im;
     return a > b ? a + (3 * b >> 3) : b + (3 * a >> 3);
+}
+
+/* The channel is a quarter of the sample rate up, so the phase of a chip depends on i % 4. */
+static inline ci32_t turned(uint32_t i, int32_t re, int32_t im) {
+    return !(i & 2) ? (!(i & 1) ? (ci32_t){re, im} : (ci32_t){im, -re})
+                    : (!(i & 1) ? (ci32_t){-re, -im} : (ci32_t){-im, re});
 }
 
 int32_t lora_decibel(uint32_t v) {
@@ -109,31 +149,23 @@ typedef struct {
     int32_t quality; /* percent of the energy */
 } symbol_t;
 
-static symbol_t IRAM_ATTR symbol(const uint32_t *iq, uint32_t n, int32_t at, bool down, bool fine) {
-    ci32_t x[CHIPS];
-    symbol_t s = {.bin = -1};
-    at += 6; /* round */
-    if (at < 13 * SPAN / 2) return s;
-    uint32_t i = (uint32_t)at / 13, rest = (uint32_t)at % 13;
-    i -= SPAN / 2;
-    if (i + CHIPS * 20 + SPAN > n) return s;
-
-    const uint32_t gain = iq[i + CHIPS * 10] >> 20 & 255; /* in the middle: it may change in a packet */
-    int32_t sum = 0, top = 0;
+/* The filtered chips of the symbol that starts at sample i and rest / 13. Returns the sum of their
+ * sizes. */
+static int32_t IRAM_ATTR __attribute__((unused)) chips_plain(const uint32_t *iq, uint32_t i, uint32_t rest, ci32_t *x) {
+    int32_t sum = 0;
     for (int t = 0; t < CHIPS; t++) {
         const uint32_t *w = iq + i;
         const uint32_t flip = 0x80200, mask_q = 0xffc00;
         int32_t i0 = 0, q0 = 0, i1 = 0, q1 = 0;
         for (int g = 0; g < SPAN / 4; g++, w += 4) {
             const uint32_t a = w[0] ^ flip, b = w[1] ^ flip, c = w[2] ^ flip, d = w[3] ^ flip;
-            i0 += (int32_t)(a & 0x3ff) - (int32_t)(c & 0x3ff);
-            q0 += (int32_t)(a & mask_q) - (int32_t)(c & mask_q);
-            i1 += (int32_t)(b & 0x3ff) - (int32_t)(d & 0x3ff);
-            q1 += (int32_t)(b & mask_q) - (int32_t)(d & mask_q);
+            const int32_t weight = WEIGHTED && g > 0 && g < SPAN / 4 - 1 ? 2 : 1;
+            i0 += weight * ((int32_t)(a & 0x3ff) - (int32_t)(c & 0x3ff));
+            q0 += weight * ((int32_t)(a & mask_q) - (int32_t)(c & mask_q));
+            i1 += weight * ((int32_t)(b & 0x3ff) - (int32_t)(d & 0x3ff));
+            q1 += weight * ((int32_t)(b & mask_q) - (int32_t)(d & mask_q));
         }
-        const int32_t re = i0 - (q1 >> 10), im = -(q0 >> 10) - i1;
-        x[t] = !(i & 2) ? (!(i & 1) ? (ci32_t){re, im} : (ci32_t){im, -re})
-                        : (!(i & 1) ? (ci32_t){-re, -im} : (ci32_t){-im, re});
+        x[t] = turned(i, i0 - (q1 >> 10), -(q0 >> 10) - i1);
         sum += size(x[t]);
         i += 19;
         rest += 9;
@@ -142,8 +174,74 @@ static symbol_t IRAM_ATTR symbol(const uint32_t *iq, uint32_t n, int32_t at, boo
             i++;
         }
     }
+    return sum;
+}
+#if CONFIG_IDF_TARGET_ESP32S3
+/* The same with the vector unit, four samples at a time. */
+static int32_t IRAM_ATTR chips_vector(const uint32_t *iq, uint32_t i, uint32_t rest, ci32_t *x) {
+    int32_t lanes[8] __attribute__((aligned(16)));
+    int32_t sum = 0;
+    s3_chips_begin();
+    for (int t = 0; t < CHIPS; t++) {
+        s3_chip(iq + i, lanes);
+        const int32_t i02 = lanes[0] - lanes[2], i13 = lanes[1] - lanes[3];
+        const int32_t q02 = lanes[4] - lanes[6], q13 = lanes[5] - lanes[7];
+        x[t] = turned(i, i02 - q13, -q02 - i13);
+        sum += size(x[t]);
+        i += 19;
+        rest += 9;
+        if (rest >= 13) {
+            rest -= 13;
+            i++;
+        }
+    }
+    return sum;
+}
+#define chips chips_vector
+#else
+#define chips chips_plain
+#endif
+
+static symbol_t IRAM_ATTR symbol(const uint32_t *iq, uint32_t n, int32_t at, bool down, bool fine) {
+    ci32_t x[CHIPS];
+    bin_t y[CHIPS] __attribute__((aligned(16)));
+    symbol_t s = {.bin = -1};
+    at += 6; /* round */
+    if (at < 13 * SPAN / 2) return s;
+    uint32_t i = (uint32_t)at / 13, rest = (uint32_t)at % 13;
+    i -= SPAN / 2;
+    if (i + CHIPS * 20 + SPAN > n) return s;
+
+    const uint32_t gain = iq[i + CHIPS * 10] >> 20 & 255; /* in the middle: it may change in a packet */
+    int32_t top = 0;
+#ifdef LORA_PROFILE
+    uint32_t mark = esp_cpu_get_cycle_count();
+#endif
+    const int32_t sum = chips(iq, i, rest, x);
+    MARK(0);
+#if defined(LORA_PROFILE) && CONFIG_IDF_TARGET_ESP32S3
+    static unsigned turn;
+    if (++turn % 64 == 0) { /* now and then: the check takes as long as the plain version */
+        static ci32_t y[CHIPS];
+        if (chips_plain(iq, i, rest, y) != sum || memcmp(x, y, sizeof(y))) lora_wrong++;
+        mark = esp_cpu_get_cycle_count();
+    }
+#endif
     /* Blank impulses, then use the full range of the FFT. */
-    const int32_t limit = sum * 5 / (2 * CHIPS);
+    int32_t limit = sum * 5 / (2 * CHIPS);
+    if (ROBUST) {
+        /* A strong burst raises the mean. What lies below it is mostly the signal. */
+        const int32_t mean = sum / CHIPS;
+        int32_t low = 0, count = 1;
+        for (int t = 0; t < CHIPS; t++) {
+            const int32_t m = size(x[t]);
+            if (m <= mean) {
+                low += m;
+                count++;
+            }
+        }
+        limit = low * 5 / (2 * count);
+    }
     for (int t = 0; t < CHIPS; t++) {
         const int32_t m = size(x[t]);
         if (m > limit)
@@ -155,16 +253,19 @@ static symbol_t IRAM_ATTR symbol(const uint32_t *iq, uint32_t n, int32_t at, boo
     while (top << left < 1800 && left < 10) left++;
     while (top >> right > 3600) right++;
     const ci16_t *chirp = down ? downs : ups;
+    const int shift = CHIRP_SHIFT - left + right; /* at least 2 */
     for (int t = 0; t < CHIPS; t++) {
-        const int32_t re = x[t].re * (1 << left) >> right, im = x[t].im * (1 << left) >> right;
-        x[t].re = (re * chirp[t].re - im * chirp[t].im) >> 14;
-        x[t].im = (re * chirp[t].im + im * chirp[t].re) >> 14;
+        const int32_t re = x[t].re, im = x[t].im;
+        y[t].re = (re * chirp[t].re - im * chirp[t].im) >> shift;
+        y[t].im = (re * chirp[t].im + im * chirp[t].re) >> shift;
     }
-    fft64(x);
+    MARK(1);
+    transform(y);
+    MARK(2);
     uint32_t best = 0, total = 1;
     int at_best = 0;
     for (int k = 0; k < CHIPS; k++) {
-        const int32_t re = x[k].re >> 4, im = x[k].im >> 4;
+        const int32_t re = BIN(y[k].re), im = BIN(y[k].im);
         const uint32_t p = (uint32_t)(re * re + im * im);
         total += p;
         if (p > best) {
@@ -172,13 +273,14 @@ static symbol_t IRAM_ATTR symbol(const uint32_t *iq, uint32_t n, int32_t at, boo
             at_best = k;
         }
     }
+    MARK(3);
     s.bin = reversed[at_best];
-    /* The best bin is (80 * amplitude * 2^(left - right))^2: 38.06 and 6.02 dB. */
-    s.level = lora_decibel(best | 1) - 609 - (left - right) * 9633 / 100 - gain_level(gain);
+    /* The best bin is (80 * amplitude * 2^(left - right))^2: 38.06 and 6.02 dB. Weights add 4.08. */
+    s.level = lora_decibel(best | 1) - LEVEL_ZERO - (left - right) * 9633 / 100 - gain_level(gain);
     s.quality = (int32_t)(best / (total / 100 + 1));
     if (fine) {
-        const ci32_t l = x[reversed[(s.bin - 1) & 63]], r = x[reversed[(s.bin + 1) & 63]], c = x[at_best];
-#define MAG(v) ((int32_t)root((uint32_t)(((v).re >> 4) * ((v).re >> 4) + ((v).im >> 4) * ((v).im >> 4))))
+        const bin_t l = y[reversed[(s.bin - 1) & 63]], r = y[reversed[(s.bin + 1) & 63]], c = y[at_best];
+#define MAG(v) ((int32_t)root((uint32_t)(BIN((v).re) * BIN((v).re) + BIN((v).im) * BIN((v).im))))
         const int32_t a = MAG(l), b = MAG(r), m = MAG(c);
         s.peak = 256 * s.bin + (b > a ? 256 * b / (b + m + 1) : -256 * a / (a + m + 1));
     }
@@ -244,7 +346,23 @@ void lora_encode(const uint8_t data[LORA_BYTES], uint8_t symbols[LORA_DATA]) {
     }
 }
 
-bool IRAM_ATTR lora_track(const uint32_t *iq, uint32_t n, lora_packet_t *p) {
+/* The packet being decoded, between lora_track_begin and lora_track_end. */
+static struct {
+    uint8_t value[LORA_DATA];
+    int32_t at, quality, level;
+} track;
+
+static void IRAM_ATTR data_symbols(const uint32_t *iq, uint32_t n, lora_packet_t *p) {
+    for (; p->symbols < LORA_DATA; p->symbols++, track.at += LORA_SYMBOL) {
+        const symbol_t s = symbol(iq, n, track.at, false, false);
+        if (s.bin < 0) break;
+        track.value[p->symbols] = (uint8_t)s.bin;
+        track.quality += s.quality;
+        track.level += s.level;
+    }
+}
+
+void IRAM_ATTR lora_track_begin(const uint32_t *iq, uint32_t n, lora_packet_t *p) {
     const int32_t down = p->start + DATA_AT * LORA_SYMBOL, up = down + 9 * LORA_SYMBOL / 4;
     set_cfo(p->cfo);
     /* Two upchirps of value 1 follow the downchirps. Without a clear pair keep the given time. */
@@ -266,20 +384,22 @@ bool IRAM_ATTR lora_track(const uint32_t *iq, uint32_t n, lora_packet_t *p) {
         }
     }
     p->start -= late;
-    uint8_t value[LORA_DATA];
-    int32_t at = up - late + 2 * LORA_SYMBOL, quality = 0, level = 0;
-    for (p->symbols = 0; p->symbols < LORA_DATA; p->symbols++, at += LORA_SYMBOL) {
-        const symbol_t s = symbol(iq, n, at, false, false);
-        if (s.bin < 0) break;
-        value[p->symbols] = (uint8_t)s.bin;
-        quality += s.quality;
-        level += s.level;
-    }
+    track.at = up - late + 2 * LORA_SYMBOL;
+    track.quality = track.level = 0;
+    p->symbols = 0;
+    data_symbols(iq, n, p);
+}
+bool IRAM_ATTR lora_track_end(const uint32_t *iq, uint32_t n, lora_packet_t *p) {
+    data_symbols(iq, n, p);
     if (p->symbols < 11) return false; /* these hold all 64 data bits */
-    p->quality = (uint8_t)(quality / p->symbols);
-    p->level = (int16_t)(level / p->symbols);
-    unpack(value, p);
+    p->quality = (uint8_t)(track.quality / p->symbols);
+    p->level = (int16_t)(track.level / p->symbols);
+    unpack(track.value, p);
     return true;
+}
+bool lora_track(const uint32_t *iq, uint32_t n, lora_packet_t *p) {
+    lora_track_begin(iq, n, p);
+    return lora_track_end(iq, n, p);
 }
 
 /* The next run of three equal upchirps from *at on, seen through windows of one symbol. */

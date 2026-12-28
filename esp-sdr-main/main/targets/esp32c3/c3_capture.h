@@ -1,4 +1,4 @@
-/* Two-bank capture for the ESP32-C3, up to 2 ms at 16 MS/s. Included by receiver.c.
+/* Two-bank capture for the ESP32-C3 and ESP32-S3, up to 2 ms at 16 MS/s. Included by receiver.c.
  *
  * The dump engine runs as a ring of 16384 pairs in the lower half of the reserved block. Before
  * the ring wraps it is moved to the upper half, and stopped there before it comes round to the
@@ -10,7 +10,15 @@
 #include "esp_attr.h"
 #include "esp_cpu.h"
 
+#if CONFIG_IDF_TARGET_ESP32S3
+#define CAPTURE_IQ     ((uint32_t *)0x3fcb0000)
+#define CAPTURE_LOWER  1u /* owner bits: one per 64 KiB bank */
+#define CAPTURE_UPPER  2u
+#else
 #define CAPTURE_IQ     ((uint32_t *)0x3fca0000)
+#define CAPTURE_LOWER  2u
+#define CAPTURE_UPPER  (2u | 8u)
+#endif
 #define CAPTURE_HALF   16384u
 #define CAPTURE_SWITCH 15800u /* 36 us before the ring wraps */
 #define CAPTURE_MAX    (CAPTURE_HALF + 15600u)
@@ -23,7 +31,12 @@ typedef struct {
     unsigned pairs; /* 0 if samples were lost */
 } capture_t;
 
-static void IRAM_ATTR capture_run(unsigned pairs, capture_t *c) {
+/* half, if given, is called with c while the upper half is being filled, if the lower one is free
+ * for the CPU then (ESP32-S3). It may read CAPTURE_READY samples and must return within
+ * CAPTURE_FREE_US, or the record is lost. Interrupts are off. */
+#define CAPTURE_READY   (CAPTURE_SWITCH - 100u)
+#define CAPTURE_FREE_US 900u
+static void IRAM_ATTR capture_run_half(unsigned pairs, capture_t *c, void (*half)(const capture_t *, void *), void *arg) {
     uint32_t *const iq = CAPTURE_IQ;
     const uint32_t ctrl = 1u << 16 | CAPTURE_HALF | 1u << 17; /* 16 MS/s ring */
     const uint32_t limit = (pairs / 16 + 200) * CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
@@ -34,10 +47,10 @@ static void IRAM_ATTR capture_run(unsigned pairs, capture_t *c) {
     if (both)
         for (unsigned i = CAPTURE_SWITCH - 100; i < CAPTURE_HALF; i++) iq[i] = iq[i + CAPTURE_HALF] = CAPTURE_MARK;
     const unsigned irq = portSET_INTERRUPT_MASK_FROM_ISR();
-    const uint32_t owner = REG_READ(SRAM_OWNER_REG), lower = (owner & ~15u) | 2u;
+    const uint32_t owner = REG_READ(SRAM_OWNER_REG), other = owner & ~15u;
     REG_WRITE(CAPTURE_CTRL, 0);
     REG_WRITE(0x60033d90, (1u << 6) | (2u << 12) | (3u << 18));
-    REG_WRITE(SRAM_OWNER_REG, lower);
+    REG_WRITE(SRAM_OWNER_REG, other | CAPTURE_LOWER);
     (void)REG_READ(SRAM_OWNER_REG);
     REG_WRITE(CAPTURE_CTRL, ctrl | 1u << 18);
     REG_WRITE(CAPTURE_CTRL, ctrl);
@@ -49,8 +62,9 @@ static void IRAM_ATTR capture_run(unsigned pairs, capture_t *c) {
     do at = REG_READ(CAPTURE_INDEX) & (CAPTURE_HALF - 1);
     while (at < first && !(timeout = esp_cpu_get_cycle_count() - begin > limit));
     if (both) {
-        REG_WRITE(SRAM_OWNER_REG, lower | 8u);
+        REG_WRITE(SRAM_OWNER_REG, other | CAPTURE_UPPER);
         unsigned previous = at;
+        if (half && !timeout) half(c, arg);
         bool wrapped = false;
         while (!timeout) {
             at = REG_READ(CAPTURE_INDEX) & (CAPTURE_HALF - 1);
@@ -61,6 +75,8 @@ static void IRAM_ATTR capture_run(unsigned pairs, capture_t *c) {
         }
     }
     REG_WRITE(CAPTURE_CTRL, 0);
+    /* Later than this the ring has come round to the place where it entered the upper half. */
+    if (half && both && esp_cpu_get_cycle_count() - begin > (pairs / 16 + 12) * CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ) timeout = true;
     REG_WRITE(SRAM_OWNER_REG, owner);
     (void)REG_READ(SRAM_OWNER_REG);
     portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
@@ -72,4 +88,7 @@ static void IRAM_ATTR capture_run(unsigned pairs, capture_t *c) {
         if (iq[i + CAPTURE_HALF] == CAPTURE_MARK) c->pairs = 0;
         iq[i] = iq[i + CAPTURE_HALF];
     }
+}
+static void capture_run(unsigned pairs, capture_t *c) {
+    capture_run_half(pairs, c, NULL, NULL);
 }

@@ -27,7 +27,8 @@ endif()
 if(IDF_TARGET STREQUAL "esp32c2")
     list(APPEND sources "${target_dir}/heap_guard.c")
 endif()
-set(probes RING_PROBE)
+option(LORA_PROFILE "Time the LoRa decoder and check its vector code (never package)" OFF)
+set(probes RING_PROBE LORA_PROFILE)
 set(fragments)
 if(NOT IDF_TARGET STREQUAL "esp32s3")
     list(APPEND sources "common/spectrum.c")
@@ -50,6 +51,9 @@ if(IDF_TARGET STREQUAL "esp32c3")
     list(APPEND dependencies esp_hal_wdt)
 endif()
 if(IDF_TARGET STREQUAL "esp32s3")
+    # The USB joystick follows the link with the capture and decoder of the ESP32-C3.
+    list(APPEND target_includes "targets/esp32c3")
+    list(APPEND sources "targets/esp32c3/lora_c3.c")
     list(APPEND sources "common/ring_capture.c" "${target_dir}/lora_rx.c" "${target_dir}/elrs_link.c" "${target_dir}/joystick_report.c" "${target_dir}/usb_joystick.c" "${target_dir}/s3_fft_rnd.S" "${target_dir}/s3_unpack.S" "${target_dir}/s3_core1.S" "${target_dir}/s3_firdot.S")
     # SPEC-mode FFT; bundled copy in components/esp-dsp, the component manager stays disabled.
     list(APPEND dependencies esp-dsp esp_psram esp_driver_ledc esp_hal_wdt)
@@ -79,8 +83,8 @@ idf_component_register(SRCS "${receiver}" ${sources}
     PRIV_INCLUDE_DIRS "common" ${target_includes} "diagnostics"
     REQUIRES ${dependencies})
 
-if(IDF_TARGET STREQUAL "esp32c3")
-    set_source_files_properties("${target_dir}/lora_c3.c" PROPERTIES COMPILE_OPTIONS "-O3;-funroll-loops")
+if(IDF_TARGET STREQUAL "esp32c3" OR IDF_TARGET STREQUAL "esp32s3")
+    set_source_files_properties("targets/esp32c3/lora_c3.c" PROPERTIES COMPILE_OPTIONS "-O3;-funroll-loops")
 endif()
 
 # Regenerate at build time (not only CMake configure time). The embedded record
