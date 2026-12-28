@@ -6,11 +6,12 @@
 #include "joystick_report.h"
 #include "usb_joystick.h"
 #include "lora_c3.h"
+#include "lora_tx.h"
 
 /* User LED of the Seeed Studio XIAO ESP32S3, lit when low. */
 #define FOLLOW_LED_GPIO    21
 #define FOLLOW_OTG         1
-#define FOLLOW_CAN_ANSWER  false /* no transmitter yet: receive only */
+#define FOLLOW_CAN_ANSWER  true
 #define FOLLOW_AHEAD       1     /* tuning takes 0.8 ms, more than decoding leaves */
 #define OUTPUT_ERROR       "ERR joystick\n"
 #define JOYSTICK_LOST_US   1000000
@@ -21,14 +22,12 @@
 static void follow_chip_tune(unsigned channel) {
     set_rf_freq_offset(0, 2396 + channel, 400);
 }
-static bool lora_tx_begin(unsigned mhz) {
-    (void)mhz;
-    return false;
-}
-static void lora_tx_end(void) {}
-static void lora_tx_packet(const uint8_t symbols[LORA_DATA], int32_t cfo) {
-    (void)symbols;
-    (void)cfo;
+
+/* A fixed gain, or the automatic one if index < 0. That one is made for Wi-Fi and changes with every
+ * burst, also within our packets: it received 96.5% where fixed ones received all. */
+#define FOLLOW_GAIN 1
+static bool follow_chip_gain(int index) {
+    return rx_gain_verified_apply(index >= 0, index >= 0 ? (unsigned)index : 0);
 }
 
 /* ---- Output ------------------------------------------------------------- */

@@ -39,17 +39,33 @@ int elrs_check(const uint8_t data[8], const uint8_t uid[4], unsigned hop) {
     return -1;
 }
 
-void elrs_link_stats(uint8_t data[8], const uint8_t uid[4], unsigned quality, unsigned weakness_dbm, int snr_db) {
+void elrs_link_stats(uint8_t data[8], const uint8_t uid[4], unsigned quality, unsigned weakness_dbm, int snr_db,
+                     bool confirm) {
     data[0] = 3; /* telemetry */
     data[1] = 1; /* link statistics */
     data[2] = data[3] = (uint8_t)(weakness_dbm & 127);
     data[3] |= 128; /* the model matches */
-    data[4] = (uint8_t)(quality & 127);
+    data[4] = (uint8_t)((quality & 127) | confirm << 7);
     data[5] = (uint8_t)(int8_t)(snr_db * 4);
     data[6] = 0;
     const unsigned crc = crc14(data, uid, 3);
     data[0] |= (uint8_t)(crc >> 8 << 2);
     data[7] = (uint8_t)crc;
+}
+
+/* As StubbornReceiver of ExpressLRS 3.6. Parts count from 1, and 0 is the last one or empty. */
+void elrs_uplink(elrs_uplink_t *u, const uint8_t data[8]) {
+    enum { RESYNC = 14 }; /* ELRS_MSP_MAX_PACKAGES */
+    const unsigned part = data[1] & 127;
+    if (part == RESYNC || (part == 0 && u->parts))
+        u->parts = 0;
+    else if (part && part == u->parts + 1u)
+        u->parts++;
+    else if (part == 1 && u->parts > 1) /* the transmitter has started over */
+        u->parts = 1;
+    else
+        return; /* a repetition */
+    u->confirm = !u->confirm;
 }
 
 /* The rounding of crsf_protocol.h, by way of the CRSF scale: 172 to 1811 is 988 to 2012 us. */

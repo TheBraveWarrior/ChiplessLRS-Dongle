@@ -18,7 +18,7 @@ typedef struct {
     int32_t start;            /* where the preamble begins, in time units from the first sample */
     int32_t cfo;              /* carrier offset, 1/256 of a bin (12.7 kHz) */
     uint8_t data[LORA_BYTES]; /* dewhitened. The caller checks the CRC. */
-    uint8_t symbols, fixed, failed;
+    uint8_t symbols, fixed, failed; /* fixed: bits, or symbols if more than 2 */
     uint8_t quality;          /* mean share of the energy in the strongest bin, percent */
     int16_t level;            /* signal strength in 1/16 dB: the size in ADC counts less the gain */
 } lora_packet_t;
@@ -26,6 +26,8 @@ typedef struct {
 void lora_init(void);
 /* 10 log10(v) in 1/16 dB, within 0.3 dB. v must not be 0. */
 int32_t lora_decibel(uint32_t v);
+/* The receiver gain index, within these limits, that suits packets of this lora_packet_t.level. */
+int lora_gain(int32_t level, int least, int most);
 /* Is a preamble in this short record? If so, *boundary is the start of one of its symbols, off by
  * the carrier offset. */
 bool lora_preamble(const uint32_t *iq, uint32_t n, int32_t *boundary);

@@ -17,6 +17,10 @@
 #endif
 #ifdef LORA_PROFILE
 #include "esp_cpu.h"
+uint8_t lora_seen[4][32]; /* of the last packet by symbol: quality, gain, size / 4, blanked chips */
+unsigned lora_seen_at = 31;
+int32_t lora_marks[5]; /* errors of the two upchirps, their qualities, carrier */
+uint32_t lora_won[4]; /* packets decoded: 1 with soft bits, 2 with plain ones */
 uint32_t lora_cycles[4], lora_wrong; /* sums, blanking and chirp, FFT, search */
 #define MARK(n) (lora_cycles[n] += esp_cpu_get_cycle_count() - mark, mark = esp_cpu_get_cycle_count())
 #else
@@ -26,6 +30,7 @@ uint32_t lora_cycles[4], lora_wrong; /* sums, blanking and chirp, FFT, search */
 #define CHIPS   64
 #define TURN    1024 /* table steps in a circle */
 #define SPAN    20
+#define FAR     (SOFT ? 20 : 12) /* chips */
 #define DATA_AT (LORA_PREAMBLE + 2) /* symbols before the downchirps */
 
 static int16_t cosine[TURN]; /* Q14 */
@@ -93,6 +98,7 @@ typedef ci16_t bin_t;
  * them 640. */
 #define WEIGHTED     1
 #define ROBUST       1
+#define SOFT         1 /* see soften */
 #define LEVEL_ZERO   674
 #define CHIRP_SHIFT  12
 #define BIN(v)       (v)
@@ -101,6 +107,7 @@ typedef ci16_t bin_t;
 typedef ci32_t bin_t;
 #define WEIGHTED     0
 #define ROBUST       0
+#define SOFT         0
 #define LEVEL_ZERO   609
 #define CHIRP_SHIFT  14
 #define BIN(v)       ((v) >> 4)
@@ -142,12 +149,49 @@ static int32_t gain_level(uint32_t index) {
     return g <= 30 ? 805 - 149 * (30 - g) / 10 : g < 34 ? 805 - 25 * (g - 30) / 2 : 755 + 155 * (g - 34) / 10;
 }
 
+int lora_gain(int32_t level, int least, int most) {
+    const int32_t size = 480; /* 30 dB: about 32 of 512 counts, so that stronger neighbours fit too */
+    while (least < most && gain_level((uint32_t)least) + level < size) least++;
+    return least;
+}
+
 typedef struct {
     int bin;         /* -1 outside the record */
     int32_t level;   /* 1/16 dB */
     int32_t peak;    /* 1/256 bins, only if asked for */
     int32_t quality; /* percent of the energy */
 } symbol_t;
+
+/* FFT output of a data symbol, for a closer look at the packets that need it. */
+typedef struct {
+    bin_t y[CHIPS] __attribute__((aligned(16)));
+    uint32_t total; /* energy */
+} power_t;
+
+/* How sure is each data bit of a symbol? The difference between the strongest bins with a 1 and
+ * with a 0, in 1/1024 of the energy. Interference leaves no clear bin, so that symbol has little
+ * weight and the code can fill in three lost bits of eight. With plain bits it corrects only one.
+ * The symbols are taken as that many bins too high. */
+static void IRAM_ATTR __attribute__((unused)) soften(const power_t *p, int high, int16_t soft[6]) {
+    uint32_t m[CHIPS];
+    const int32_t unit = (int32_t)(p->total / 1024 + 1);
+    for (int k = 0; k < CHIPS; k++) {
+        const bin_t v = p->y[reversed[(k + 1 + high) & 63]];
+        const int32_t re = BIN(v.re), im = BIN(v.im);
+        m[k ^ k >> 1] = (uint32_t)(re * re + im * im);
+    }
+    for (int b = 5; b >= 0; b--) { /* then without this bit */
+        const int half = 1 << b;
+        uint32_t zero = 0, one = 0;
+        for (int k = 0; k < half; k++) {
+            const uint32_t u = m[k], v = m[k + half];
+            if (u > zero) zero = u;
+            if (v > one) one = v;
+            if (v > u) m[k] = v;
+        }
+        soft[b] = (int16_t)((int32_t)(one - zero) / unit);
+    }
+}
 
 /* The filtered chips of the symbol that starts at sample i and rest / 13. Returns the sum of their
  * sizes. */
@@ -202,9 +246,9 @@ static int32_t IRAM_ATTR chips_vector(const uint32_t *iq, uint32_t i, uint32_t r
 #define chips chips_plain
 #endif
 
-static symbol_t IRAM_ATTR symbol(const uint32_t *iq, uint32_t n, int32_t at, bool down, bool fine) {
+static symbol_t IRAM_ATTR symbol(const uint32_t *iq, uint32_t n, int32_t at, bool down, bool fine, power_t *power) {
     ci32_t x[CHIPS];
-    bin_t y[CHIPS] __attribute__((aligned(16)));
+    bin_t own[CHIPS] __attribute__((aligned(16))), *const y = power ? power->y : own;
     symbol_t s = {.bin = -1};
     at += 6; /* round */
     if (at < 13 * SPAN / 2) return s;
@@ -249,6 +293,12 @@ static symbol_t IRAM_ATTR symbol(const uint32_t *iq, uint32_t n, int32_t at, boo
         else if (m > top)
             top = m;
     }
+#ifdef LORA_PROFILE
+    lora_seen[1][lora_seen_at] = (uint8_t)gain;
+    lora_seen[2][lora_seen_at] = (uint8_t)(top / 32 > 255 ? 255 : top / 32);
+    lora_seen[3][lora_seen_at] = 0;
+    for (int t = 0; t < CHIPS; t++) lora_seen[3][lora_seen_at] += !x[t].re && !x[t].im;
+#endif
     int left = 0, right = 0;
     while (top << left < 1800 && left < 10) left++;
     while (top >> right > 3600) right++;
@@ -278,6 +328,7 @@ static symbol_t IRAM_ATTR symbol(const uint32_t *iq, uint32_t n, int32_t at, boo
     /* The best bin is (80 * amplitude * 2^(left - right))^2: 38.06 and 6.02 dB. Weights add 4.08. */
     s.level = lora_decibel(best | 1) - LEVEL_ZERO - (left - right) * 9633 / 100 - gain_level(gain);
     s.quality = (int32_t)(best / (total / 100 + 1));
+    if (power) power->total = total;
     if (fine) {
         const bin_t l = y[reversed[(s.bin - 1) & 63]], r = y[reversed[(s.bin + 1) & 63]], c = y[at_best];
 #define MAG(v) ((int32_t)root((uint32_t)(BIN((v).re) * BIN((v).re) + BIN((v).im) * BIN((v).im))))
@@ -346,15 +397,67 @@ void lora_encode(const uint8_t data[LORA_BYTES], uint8_t symbols[LORA_DATA]) {
     }
 }
 
+/* The same with the certainty of each bit. A nibble is the codeword that fits best. The result is
+ * only valid if enough symbols were received just as it would be sent. Of 21, noise reaches 10 often
+ * and 13 once in about 1000 times, and then the CRC is still to pass. */
+#define AGREE 13
+static void __attribute__((unused)) unpack_soft(const uint8_t *value, const power_t *power, int high, lora_packet_t *p) {
+    int32_t bit[16][8] = {{0}};
+    for (unsigned i = 0, at = 0; i < p->symbols; i++) {
+        int16_t soft[6];
+        soften(&power[i], high, soft);
+        for (unsigned b = 0; b < 6 && at < 128; b++, at++) bit[at % 16][at / 16] = soft[b];
+    }
+    for (unsigned k = 0; k < 16; k++) {
+        int32_t most = INT32_MIN;
+        unsigned best = 0;
+        for (unsigned d = 0; d < 16; d++) {
+            int32_t fit = 0;
+            for (unsigned j = 0; j < 8; j++) fit += codes[d] >> j & 1 ? bit[k][j] : -bit[k][j];
+            if (fit > most) {
+                most = fit;
+                best = d;
+            }
+        }
+        if (k & 1)
+            p->data[k / 2] |= (uint8_t)(best << 4);
+        else
+            p->data[k / 2] = (uint8_t)best;
+    }
+    for (unsigned i = 0; i < LORA_BYTES; i++) p->data[i] ^= whitening[i];
+    uint8_t sent[LORA_DATA];
+    lora_encode(p->data, sent);
+    unsigned agree = 0;
+    for (unsigned i = 0; i < p->symbols && i < 21; i++) agree += sent[i] == ((value[i] - high) & 63); /* the last holds 2 bits */
+    p->fixed = (uint8_t)((p->symbols < 21 ? p->symbols : 21) - agree);
+    p->failed = agree < AGREE;
+}
+
 /* The packet being decoded, between lora_track_begin and lora_track_end. */
 static struct {
     uint8_t value[LORA_DATA];
     int32_t at, quality, level;
+    bool sure; /* the upchirps gave the time */
+#if SOFT
+    power_t power[LORA_DATA];
+#endif
 } track;
 
+#if SOFT
+#define POWER_OF(i) &track.power[i]
+#else
+#define POWER_OF(i) NULL
+#endif
 static void IRAM_ATTR data_symbols(const uint32_t *iq, uint32_t n, lora_packet_t *p) {
     for (; p->symbols < LORA_DATA; p->symbols++, track.at += LORA_SYMBOL) {
-        const symbol_t s = symbol(iq, n, track.at, false, false);
+#ifdef LORA_PROFILE
+        lora_seen_at = p->symbols;
+#endif
+        const symbol_t s = symbol(iq, n, track.at, false, false, POWER_OF(p->symbols));
+#ifdef LORA_PROFILE
+        lora_seen[0][lora_seen_at] = (uint8_t)s.quality;
+        lora_seen_at = 31;
+#endif
         if (s.bin < 0) break;
         track.value[p->symbols] = (uint8_t)s.bin;
         track.quality += s.quality;
@@ -366,23 +469,50 @@ void IRAM_ATTR lora_track_begin(const uint32_t *iq, uint32_t n, lora_packet_t *p
     const int32_t down = p->start + DATA_AT * LORA_SYMBOL, up = down + 9 * LORA_SYMBOL / 4;
     set_cfo(p->cfo);
     /* Two upchirps of value 1 follow the downchirps. Without a clear pair keep the given time. */
-    const symbol_t a = symbol(iq, n, up, false, true), b = symbol(iq, n, up + LORA_SYMBOL, false, true);
+    const symbol_t a = symbol(iq, n, up, false, true, NULL), b = symbol(iq, n, up + LORA_SYMBOL, false, true, NULL);
     const int32_t ea = around(a.peak - 256), eb = around(b.peak - 256);
-    const bool pair = a.quality > 25 && b.quality > 25 && absolute(ea - eb) < 256; /* may be further off */
-    const int32_t most = (pair ? 12 : 3) * 256;
-    const bool ga = a.bin >= 0 && a.quality > 25 && absolute(ea) < most;
-    const bool gb = b.bin >= 0 && b.quality > 25 && absolute(eb) < most;
+#ifdef LORA_PROFILE
+    lora_marks[0] = ea, lora_marks[1] = eb, lora_marks[2] = a.quality, lora_marks[3] = b.quality, lora_marks[4] = p->cfo;
+#endif
+    /* A pair may be further off: a transmitter that has just listened is up to 20 us late. Two that
+     * agree this well are no accident, even under interference. */
+    const bool pair = (a.quality > 25 && b.quality > 25 && absolute(ea - eb) < 256) ||
+                      (SOFT && a.quality > 8 && b.quality > 8 && absolute(ea - eb) < 80);
+    const int32_t most = (pair ? FAR : 3) * 256, alone = SOFT ? 5 * 256 : most; /* a clear one */
+    const int32_t least = pair ? 8 : 25;
+    const bool ga = a.bin >= 0 && a.quality > least && absolute(ea) < (a.quality > 50 && !pair ? alone : most);
+    const bool gb = b.bin >= 0 && b.quality > least && absolute(eb) < (b.quality > 50 && !pair ? alone : most);
     int32_t late = ga && gb ? (ea + eb) / 2 : ga ? ea : gb ? eb : 0;
     /* A downchirp moves the other way, which tells a drifting carrier from a drifting clock. */
     if (ga && gb && absolute(ea - eb) < 128) {
-        const symbol_t d = symbol(iq, n, down + LORA_SYMBOL, true, true);
+        const symbol_t d = symbol(iq, n, down + LORA_SYMBOL, true, true, NULL);
         const int32_t ed = around(d.peak);
-        if (d.bin >= 0 && d.quality > 40 && absolute(ed) < 12 * 256) {
+        if (d.bin >= 0 && d.quality > 40 && absolute(ed) < FAR * 256) {
             const int32_t carrier = (late + ed) / 2;
             late -= carrier;
             p->cfo += carrier / 4;
         }
     }
+    track.sure = ga && gb && pair;
+#if SOFT
+    if (!track.sure) {
+        /* Data symbols are whole bins, so what is left over is the time, up to whole chips. */
+        int32_t re = 0, im = 0;
+        for (int k = 2; k < 8; k++) {
+            const symbol_t d = symbol(iq, n, up + k * LORA_SYMBOL, false, true, NULL);
+            if (d.bin < 0) break;
+            const ci16_t u = unit(4 * (d.peak - late));
+            re += u.re * d.quality >> 6;
+            im += u.im * d.quality >> 6;
+        }
+        /* The angle in 1/256 circles, within 2 */
+        const int32_t x = absolute(re), y = absolute(im), low = x < y ? x : y, high = x < y ? y : x;
+        int32_t angle = high ? 41 * low / high - 9 * (low * 16 / high) * (low * 16 / high) / 256 : 0;
+        if (y > x) angle = 64 - angle;
+        if (re < 0) angle = 128 - angle;
+        late += im < 0 ? -angle : angle;
+    }
+#endif
     p->start -= late;
     track.at = up - late + 2 * LORA_SYMBOL;
     track.quality = track.level = 0;
@@ -394,9 +524,31 @@ bool IRAM_ATTR lora_track_end(const uint32_t *iq, uint32_t n, lora_packet_t *p) 
     if (p->symbols < 11) return false; /* these hold all 64 data bits */
     p->quality = (uint8_t)(track.quality / p->symbols);
     p->level = (int16_t)(track.level / p->symbols);
+#if SOFT
+    /* Without a clear marker the time may be off by whole chips, which moves all symbols alike. */
+    static const int8_t tries[] = {0, 1, -1, 2, -2};
+    /* Most packets are fine, and the soft bits take 0.2 ms, too long before some hops. */
     unpack(track.value, p);
+    if (!p->failed && p->fixed <= 2) return true;
+    unpack_soft(track.value, track.power, 0, p);
+    if (!track.sure && p->fixed > 4 && p->quality > 25) { /* one chip off still fits many symbols: take the best */
+        lora_packet_t best = *p;
+        for (unsigned i = 1; i < sizeof(tries) && best.fixed > 4; i++) {
+            unpack_soft(track.value, track.power, tries[i], p);
+            if (p->fixed >= best.fixed) continue;
+            best = *p;
+            best.start -= tries[i] * 256; /* p->start stays as it was */
+        }
+        *p = best;
+    }
+#else
+    unpack(track.value, p);
+#endif
     return true;
 }
+#ifdef LORA_PROFILE
+void lora_plain(lora_packet_t *p) { unpack(track.value, p); }
+#endif
 bool lora_track(const uint32_t *iq, uint32_t n, lora_packet_t *p) {
     lora_track_begin(iq, n, p);
     return lora_track_end(iq, n, p);
@@ -406,7 +558,7 @@ bool lora_track(const uint32_t *iq, uint32_t n, lora_packet_t *p) {
 static bool run_of_ups(const uint32_t *iq, uint32_t n, int32_t *at, int32_t *peak) {
     symbol_t before[2] = {{.bin = -1}, {.bin = -1}};
     for (;; *at += LORA_SYMBOL) {
-        const symbol_t s = symbol(iq, n, *at, false, true);
+        const symbol_t s = symbol(iq, n, *at, false, true, NULL);
         if (s.bin < 0) return false;
         if (s.quality > 25 && before[0].quality > 25 && before[1].quality > 25 &&
             absolute(around(s.peak - before[0].peak)) < 200 && absolute(around(s.peak - before[1].peak)) < 200) {
@@ -432,15 +584,15 @@ bool lora_find(const uint32_t *iq, uint32_t n, int32_t boundary, lora_packet_t *
     while (at < 140) at += LORA_SYMBOL;
     for (unsigned i = 0;; i++, at += LORA_SYMBOL) {
         if (i > LORA_PREAMBLE + 3) return false;
-        const symbol_t a = symbol(iq, n, at, false, true);
+        const symbol_t a = symbol(iq, n, at, false, true, NULL);
         if (a.bin < 0) return false;
         if (absolute(around(a.peak - 8 * 256)) > 500) continue;
-        const symbol_t b = symbol(iq, n, at + LORA_SYMBOL, false, true);
+        const symbol_t b = symbol(iq, n, at + LORA_SYMBOL, false, true, NULL);
         if (absolute(around(b.peak - 16 * 256)) < 500) break;
     }
     /* Upchirps read zero here, so downchirps read twice the carrier offset. */
-    const symbol_t c = symbol(iq, n, at + 2 * LORA_SYMBOL, true, true);
-    const symbol_t d = symbol(iq, n, at + 3 * LORA_SYMBOL, true, true);
+    const symbol_t c = symbol(iq, n, at + 2 * LORA_SYMBOL, true, true, NULL);
+    const symbol_t d = symbol(iq, n, at + 3 * LORA_SYMBOL, true, true, NULL);
     if (c.bin < 0 || d.bin < 0) return false;
     p->cfo = around(c.quality > d.quality ? c.peak : d.peak) / 2;
     p->start = at + p->cfo - LORA_PREAMBLE * LORA_SYMBOL;

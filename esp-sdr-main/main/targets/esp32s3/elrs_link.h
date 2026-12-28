@@ -21,5 +21,15 @@ void elrs_channels(const uint8_t data[8], uint8_t nonce, unsigned denominator, b
 void elrs_channels_crsf(const uint8_t data[8], uint8_t nonce, unsigned denominator, bool hybrid,
                         uint16_t crsf[ELRS_CHANNELS]);
 /* Makes the telemetry packet with link statistics: link quality in percent, signal strength as a
- * positive number of dB below 1 mW, signal to noise ratio. */
-void elrs_link_stats(uint8_t data[8], const uint8_t uid[4], unsigned quality, unsigned weakness_dbm, int snr_db);
+ * positive number of dB below 1 mW, signal to noise ratio, and elrs_uplink_t.confirm. */
+void elrs_link_stats(uint8_t data[8], const uint8_t uid[4], unsigned quality, unsigned weakness_dbm, int snr_db,
+                     bool confirm);
+/* A connected transmitter also sends data for the receiver, such as settings, in up to every other
+ * slot. It repeats each part until the receiver has confirmed it. The data are not used here, but
+ * without the confirmations they would take half of the control packets for good. Starts as 0. */
+typedef struct {
+    uint8_t parts; /* received of the current message */
+    bool confirm;  /* changes with every new part */
+} elrs_uplink_t;
+/* For each packet of type 1. */
+void elrs_uplink(elrs_uplink_t *u, const uint8_t data[8]);

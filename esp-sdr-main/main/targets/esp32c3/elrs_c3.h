@@ -24,6 +24,8 @@
 #define FOLLOW_CAN_ANSWER true
 #define FOLLOW_AHEAD      0
 #define OUTPUT_ERROR      "ERR uart\n"
+#define FOLLOW_GAIN       0 /* the automatic one of the chip */
+static bool follow_chip_gain(int index) { return index < 0; }
 static void output_poll(void) {}
 static void output_end(void) {}
 static void follow_chip_tune(unsigned channel) {
@@ -80,8 +82,12 @@ typedef struct {
     int32_t cfo, drift; /* drift: part of a time unit left over, 1/1024 */
     uint8_t nonce, index, channel;
     bool telemetry, answer; /* answer: this slot is for sending */
+    elrs_uplink_t uplink;
+    int gain;               /* index, -1 automatic */
+    unsigned gain_heard, gain_missed;
+    int32_t gain_level;     /* mean of lora_packet_t.level since the gain was automatic */
     unsigned unanswered;    /* slots since the last answer */
-    uint8_t history[100], history_at, quality; /* which of the last captures held a packet */
+    uint8_t history[100], history_at, quality; /* which of the last slots brought a packet */
     int64_t heard_us;
     int32_t level, share; /* running means of lora_packet_t.level and .quality, times 256 */
     unsigned retune_us, startup_us;
@@ -162,6 +168,37 @@ static bool follow_silent(const follow_t *f, uint8_t nonce) {
     return f->denominator > 1 && nonce % f->denominator == 0;
 }
 
+/* The gain only changes between packets. It starts automatic, follows the strength of the packets,
+ * and becomes automatic again when several are missing: the transmitter may have come close. */
+static void follow_gain(follow_t *f, const lora_packet_t *p) {
+    if (!FOLLOW_GAIN || gain_mode == GAIN_MANUAL) return;
+    if (!p) {
+        if (++f->gain_missed < 8 || f->gain < 0) return;
+        f->gain = -1;
+        f->gain_heard = 0;
+        (void)follow_chip_gain(-1);
+        return;
+    }
+    f->gain_missed = 0;
+    f->gain_level = f->gain_heard ? f->gain_level + (p->level - f->gain_level) / 4 : p->level;
+    if (++f->gain_heard < 4) return;
+    const int want = lora_gain(f->gain_level, GAIN_MIN, (int)gain_max()), off = want - f->gain;
+    if (f->gain >= 0 && off > -4 && off < 4) return;
+    f->gain = follow_chip_gain(want) ? want : -1;
+}
+static void follow_gain_automatic(follow_t *f) {
+    if (f->gain >= 0) (void)follow_chip_gain(-1);
+    f->gain = -1;
+    f->gain_heard = f->gain_missed = 0;
+}
+
+/* Link quality: how many of the last 100 packets came. */
+static void follow_count(follow_t *f, bool good) {
+    f->quality = (uint8_t)(f->quality + good - f->history[f->history_at]);
+    f->history[f->history_at] = good;
+    f->history_at = (uint8_t)((f->history_at + 1) % sizeof(f->history));
+}
+
 /* Advance to the next packet that can still be reached. Returns when its capture must begin, or
  * with f->answer set when to send. */
 static int64_t follow_next(follow_t *f) {
@@ -177,7 +214,7 @@ static int64_t follow_next(follow_t *f) {
                          now - f->heard_us < FOLLOW_TLM_FRESH;
         if (follow_silent(f, f->nonce)) {
             const int64_t when = f->t / LORA_US - FOLLOW_TLM_EARLY;
-            if (!due || when - FOLLOW_TLM_READY - f->retune_us < now) continue;
+            if (!due || when - FOLLOW_TLM_READY - f->retune_us - (FOLLOW_AHEAD ? FOLLOW_SETTLE_US : 0) < now) continue;
             f->answer = true;
             return when;
         }
@@ -185,6 +222,7 @@ static int64_t follow_next(follow_t *f) {
         if (due && follow_silent(f, (uint8_t)(f->nonce + 1))) continue; /* no time for both */
         const int64_t when = f->t / LORA_US + FOLLOW_SKIP_US - f->startup_us;
         if (when - (f->sequence[f->index] != f->channel ? f->retune_us + 50 : 20) > now) return when;
+        follow_count(f, false); /* still busy with the one before */
     }
 }
 
@@ -254,6 +292,28 @@ static int follow_receive(follow_t *f, int64_t when, lora_packet_t *p, bool ahea
         *p = (lora_packet_t){.start = (int32_t)(f->t - c.start_us * LORA_US), .cfo = f->cfo};
         const bool found = lora_track(CAPTURE_IQ, c.pairs, p);
 #endif
+#ifdef LORA_PROFILE
+        extern void lora_plain(lora_packet_t *);
+        extern uint32_t lora_won[4];
+        lora_packet_t q = *p;
+        if (found) lora_plain(&q);
+        const bool one = found && !p->failed && elrs_check(p->data, f->uid, FOLLOW_HOP) >= 0;
+        const bool two = found && !q.failed && elrs_check(q.data, f->uid, FOLLOW_HOP) >= 0;
+        if (ahead) lora_won[one + 2 * two]++;
+        if (ahead && (!one || f->tried % 32 == 0)) { /* F or G nonce index symbols fixed late, four times 22 bytes */
+            extern uint8_t lora_seen[4][32];
+            char h[260];
+            extern int32_t lora_marks[5];
+            int k = snprintf(h, sizeof(h), "%c %u %u %u %u %d %d,%d,%d,%d,%d ", one ? 'G' : 'F', f->nonce, f->index, p->symbols, p->fixed,
+                             (int)(p->start + c.start_us * LORA_US - f->t), (int)lora_marks[0], (int)lora_marks[1],
+                             (int)lora_marks[2], (int)lora_marks[3], (int)lora_marks[4]);
+            for (unsigned r = 0; r < 4; r++)
+                for (unsigned j = 0; j < LORA_DATA; j++)
+                    k += snprintf(h + k, sizeof(h) - k, "%02x", j < p->symbols ? lora_seen[r][j] : 0);
+            h[k++] = '\n';
+            follow_line(f, h, (unsigned)k);
+        }
+#endif
         if (found && !p->failed && !FOLLOW_DEAF) slot = elrs_check(p->data, f->uid, FOLLOW_HOP);
     } else
         f->failed++;
@@ -297,14 +357,16 @@ static void follow_answer(follow_t *f, int64_t when) {
     f->answer = false;
     f->unanswered = 0;
     const int dbm = follow_dbm(f), snr = follow_snr(f);
-    elrs_link_stats(data, f->uid, f->quality, (unsigned)-dbm, snr);
+    elrs_link_stats(data, f->uid, f->quality, (unsigned)-dbm, snr, f->uplink.confirm);
     lora_encode(data, symbols);
+    while (esp_timer_get_time() < f->tuned_us + FOLLOW_SETTLE_US) {} /* passed already without FOLLOW_AHEAD */
     const bool ready = lora_tx_begin(2400 + f->channel);
     do follow_pump(f);
     while (esp_timer_get_time() < when);
     const int64_t start = esp_timer_get_time();
     if (ready) lora_tx_packet(symbols, f->cfo);
     lora_tx_end();
+    if (f->gain >= 0) (void)follow_chip_gain(f->gain); /* sending has changed it */
     f->channel = 255; /* tune again */
     if (!ready) {
         f->telemetry = false;
@@ -441,9 +503,8 @@ static bool follow_track(follow_t *f, int64_t end) {
         f->busy_us += esp_timer_get_time() - now;
         lora_packet_t p;
         const bool good = follow_receive(f, when, &p, true) >= 0;
-        f->quality = (uint8_t)(f->quality + good - f->history[f->history_at]);
-        f->history[f->history_at] = good;
-        f->history_at = (uint8_t)((f->history_at + 1) % sizeof(f->history));
+        follow_count(f, good);
+        follow_gain(f, good ? &p : NULL);
         if (!good) {
             missed++;
             continue;
@@ -467,6 +528,7 @@ static bool follow_track(follow_t *f, int64_t end) {
             if (!f->counted) memset(fresh + 5, 0, sizeof(fresh) - 5 * sizeof(fresh[0]));
             output_packet(fresh, follow_dbm(f), f->quality);
         }
+        if ((p.data[0] & 3) == 1) elrs_uplink(&f->uplink, p.data);
         f->valid++;
         char h[64];
         int k = snprintf(h, sizeof(h), "H %" PRId64 " %u %u ", (f->t + p.start) / LORA_US, f->nonce, f->index);
@@ -474,9 +536,11 @@ static bool follow_track(follow_t *f, int64_t end) {
             h[k++] = "0123456789abcdef"[j & 1 ? p.data[j / 2] & 15 : p.data[j / 2] >> 4];
         k += snprintf(h + k, sizeof(h) - k, " %u %u\n", p.fixed, p.quality);
         follow_line(f, h, (unsigned)k);
-        f->t += p.start / 2;
+        /* After listening the transmitter is late once. At 1:2 it always is. */
+        if (f->denominator <= 2 || !follow_silent(f, (uint8_t)(f->nonce - 1))) f->t += p.start / 2;
         f->busy_us += esp_timer_get_time() - received;
     }
+    follow_gain_automatic(f);
     f->track_us += esp_timer_get_time() - begin;
     follow_led(f, false);
     return more;
@@ -498,7 +562,7 @@ static bool elrs_telemetry_save(bool on) {
     nvs_close(nvs);
     return e == ESP_OK;
 }
-static bool __attribute__((unused)) elrs_telemetry_command(const char *line) {
+static bool elrs_telemetry_command(const char *line) {
     if (!strcmp(line, "ELRSTLM?"))
         reply(elrs_telemetry_load() ? "ELRSTLM ON\n" : "ELRSTLM OFF\n");
     else if (!strcmp(line, "ELRSTLM ON") || !strcmp(line, "ELRSTLM OFF"))
@@ -516,6 +580,7 @@ static const char *follow_run(const uint8_t uid[4], unsigned seconds) {
     f->retune_us = 900;
     f->startup_us = 60;
     f->denominator = 1;
+    f->gain = -1;
     f->automatic = !seconds;
     f->telemetry = FOLLOW_CAN_ANSWER && elrs_telemetry_load();
     if (!output_begin()) return OUTPUT_ERROR;
@@ -552,6 +617,11 @@ static const char *follow_run(const uint8_t uid[4], unsigned seconds) {
                  (unsigned)(lora_cycles[0] / n / 240), (unsigned)(lora_cycles[1] / n / 240),
                  (unsigned)(lora_cycles[2] / n / 240), (unsigned)(lora_cycles[3] / n / 240), (unsigned)lora_wrong);
         reply(h);
+        extern uint32_t lora_won[4];
+        snprintf(h, sizeof(h), "PROFILE packets: neither %u, only soft %u, only plain %u, both %u\n", (unsigned)lora_won[0],
+                 (unsigned)lora_won[1], (unsigned)lora_won[2], (unsigned)lora_won[3]);
+        reply(h);
+        memset(lora_won, 0, sizeof(lora_won));
         memset(lora_cycles, 0, sizeof(lora_cycles));
 #endif
     }

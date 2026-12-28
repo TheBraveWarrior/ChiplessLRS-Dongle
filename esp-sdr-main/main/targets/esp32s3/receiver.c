@@ -609,6 +609,9 @@ static void handle_command(char *line) {
 #if CONFIG_SPIRAM
     if (elrs_uid_command(line)) return;
     if (elrs_follow_command(line)) return;
+#if ELRS_FAST
+    if (elrs_telemetry_command(line)) return;
+#endif
 #if CONFIG_ESP_SDR_USB_OTG
     if (usb_joystick_command(line, reply)) return;
 #endif

@@ -1,4 +1,5 @@
-/* Transmits an SF6 packet from the ESP32-C3. Included by receiver.c.
+/* Transmits an SF6 packet from the ESP32-C3 or the ESP32-S3, whose tone generators are the same.
+ * Included by elrs_c3.h or elrs_port_s3.h.
  *
  * The chip has no path for 3.3 ms of samples, but its PHY library has a tone generator for
  * calibration. A LoRa chirp is a tone that sweeps, so the CPU steps the generator through each
@@ -19,8 +20,26 @@
 extern void txcal_debuge_mode(void);
 extern void txcal_work_mode(void);
 extern void start_tx_tone_step(int, int, int, int, int, int);
+#if CONFIG_IDF_TARGET_ESP32S3
+extern void ram_set_txcap_reg(const uint8_t *table, unsigned wifi_channel);
+#define rom_set_txcap_reg ram_set_txcap_reg /* the PHY library replaces the one in ROM */
+#else
 extern void rom_set_txcap_reg(const uint8_t *table, unsigned wifi_channel);
+#endif
 extern uint8_t phy_param[];
+
+/* Symbols of 64 / 812.5 kHz in 1/64 CPU cycles, and 2^32 / cycles of a symbol. */
+#if CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ == 240
+#define LORA_TX_SYMBOL  1209895u
+#define LORA_TX_QUARTER 302474u
+#define LORA_TX_SLOPE   227192u
+#elif CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ == 160
+#define LORA_TX_SYMBOL  806597u
+#define LORA_TX_QUARTER 201649u
+#define LORA_TX_SLOPE   340787u
+#else
+#error "lora_tx.h: unknown CPU frequency"
+#endif
 
 static uint32_t lora_tx_tone, lora_tx_low; /* the registers without the step */
 
@@ -45,6 +64,13 @@ static bool lora_tx_begin(unsigned mhz) {
 static void lora_tx_end(void) {
     REG_WRITE(LORA_TX_TONE, lora_tx_tone);
     txcal_work_mode();
+#if CONFIG_IDF_TARGET_ESP32S3
+    /* The ESP32-C3 does this whenever it tunes. */
+    rom_pbus_workmode();
+    rom_pbus_xpd_tx_off();
+    rom_pbus_xpd_rx_on(1);
+    rom_set_rxclk_en(1);
+#endif
 }
 
 /* One packet, starting now, with interrupts off for 3.3 ms. cfo is the carrier offset of this
@@ -68,15 +94,15 @@ static void IRAM_ATTR lora_tx_packet(const uint8_t symbols[LORA_DATA], int32_t c
 
     const unsigned irq = portSET_INTERRUPT_MASK_FROM_ISR();
     const uint32_t begin = esp_cpu_get_cycle_count();
-    uint32_t at = 0; /* start of the symbol in 1/64 cycles of 160 MHz */
+    uint32_t at = 0; /* start of the symbol in 1/64 cycles */
     int32_t rest = 0;
     for (unsigned i = 0; i < sizeof(value); i++) {
-        const uint32_t length = kind[i] == QUARTER ? 201649 : 806597;
+        const uint32_t length = kind[i] == QUARTER ? LORA_TX_QUARTER : LORA_TX_SYMBOL;
         const uint32_t start = begin + (at >> 6), end = begin + ((at + length) >> 6);
         uint32_t now;
         while ((int32_t)((now = esp_cpu_get_cycle_count()) - end) < 0) {
             /* 2^32 is one sweep, so the chirp wraps by itself. */
-            const uint32_t place = ((uint32_t)value[i] << 26) + (now - start) * 340787u;
+            const uint32_t place = ((uint32_t)value[i] << 26) + (now - start) * LORA_TX_SLOPE;
             const int32_t f = (int32_t)((int64_t)(int32_t)(place - 0x80000000u) * width >> 32);
             const int32_t want = centre + (kind[i] == UP ? f : -f) + rest;
             const int32_t step = (want + 32768) >> 16;
