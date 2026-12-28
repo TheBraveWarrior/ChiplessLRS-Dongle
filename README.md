@@ -2,6 +2,8 @@
 
 **A USB joystick for FPV simulators that receives ExpressLRS with nothing but an ESP32-S3.**
 
+<img src="docs/overview.svg" alt="A RadioMaster Zorro sends stick movements by radio to an ESP32-S3 board, which passes them over USB to an FPV simulator on a computer" width="100%" />
+
 There is no ExpressLRS receiver and no LoRa chip. The ESP32-S3 records raw samples with its own
 2.4 GHz Wi-Fi radio, decodes the ExpressLRS packets in software and appears on the computer as a
 game controller.
@@ -161,7 +163,7 @@ Write `build-joystick/esp_sdr.bin` to 0x10000 as above.
 | --- | --- |
 | [esp-sdr-main/](esp-sdr-main/) | Firmware source. The joystick is in `main/targets/esp32s3/`, its decoder in `main/targets/esp32c3/` |
 | [release/](release/) | Firmware images |
-| [docs/](docs/) | Picture for this page |
+| [docs/](docs/) | Pictures for this page |
 | [esp32c3-reader/](esp32c3-reader/) | Live radio reader for a computer with an ESP32-C3, unchanged from ChiplessLRS |
 
 ## Credits
@@ -175,7 +177,7 @@ Write `build-joystick/esp_sdr.bin` to 0x10000 as above.
 - The [ESP32-C3 reader](esp32c3-reader/) by misaelzapata: the two-bank recording method
 - [esp32-iq-tx](https://github.com/whstudio123/esp32-iq-tx): the register use of the transmitter
 
-This project is not affiliated with ExpressLRS, HoarderSam, ESPARGOS or Espressif.
+This project is not affiliated with ExpressLRS, HoarderSam, ESPARGOS, Espressif or RadioMaster.
 
 The changes were largely written by Claude (Anthropic) and tested on real hardware by the owner of this repository.
 ChiplessLRS was developed with help from ChatGPT Codex and Claude.
