@@ -69,9 +69,9 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance) {
 }
 uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t language) {
     (void)language;
-    static const char *const text[STR_COUNT] = {[STR_MAKER] = "Hoarder Aerospace",
-                                                [STR_PRODUCT] = "ChiplessLRS Joystick",
-                                                [STR_CDC] = "ChiplessLRS commands"};
+    static const char *const text[STR_COUNT] = {[STR_MAKER] = "ChiplessLRS-Dongle",
+                                                [STR_PRODUCT] = "Chipless ELRS Dongle",
+                                                [STR_CDC] = "Chipless ELRS Dongle commands"};
     static uint16_t out[32];
     unsigned n = 0;
     if (index >= STR_COUNT) return NULL;

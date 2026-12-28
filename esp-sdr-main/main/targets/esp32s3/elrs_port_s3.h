@@ -12,6 +12,7 @@
 #define FOLLOW_LED_GPIO    21
 #define FOLLOW_OTG         1
 #define FOLLOW_CAN_ANSWER  true
+#define FOLLOW_ANSWER_DEFAULT false /* transmitting was not measured, so it has to be chosen */
 #define FOLLOW_AHEAD       1     /* tuning takes 0.8 ms, more than decoding leaves */
 #define OUTPUT_ERROR       "ERR joystick\n"
 #define JOYSTICK_LOST_US   1000000

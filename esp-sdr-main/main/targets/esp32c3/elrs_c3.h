@@ -9,8 +9,10 @@
  * In the slots that the transmitter leaves free it answers with the link statistics (telemetry):
  *
  *   ELRSTLM?      ELRSTLM ON or ELRSTLM OFF
- *   ELRSTLM ON    answer, the default. Kept in flash, as is
- *   ELRSTLM OFF   only receive */
+ *   ELRSTLM ON    answer. Kept in flash, as is
+ *   ELRSTLM OFF   only receive
+ *
+ * The default is ON for the ESP32-C3 and OFF for the USB joystick (FOLLOW_ANSWER_DEFAULT). */
 #include "elrs_link.h"
 #include "elrs_uid.h"
 #include "lora_c3.h"
@@ -548,9 +550,9 @@ static bool follow_track(follow_t *f, int64_t end) {
 
 static bool elrs_telemetry_load(void) {
     nvs_handle_t nvs;
-    uint8_t on = 1;
-    if (nvs_open(ELRS_NVS_SPACE, NVS_READONLY, &nvs) != ESP_OK) return true;
-    if (nvs_get_u8(nvs, "telemetry", &on) != ESP_OK) on = 1;
+    uint8_t on = FOLLOW_ANSWER_DEFAULT;
+    if (nvs_open(ELRS_NVS_SPACE, NVS_READONLY, &nvs) != ESP_OK) return on;
+    if (nvs_get_u8(nvs, "telemetry", &on) != ESP_OK) on = FOLLOW_ANSWER_DEFAULT;
     nvs_close(nvs);
     return on;
 }
