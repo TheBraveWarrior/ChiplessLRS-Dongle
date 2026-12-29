@@ -4,6 +4,9 @@
 
 <img src="docs/overview.svg" alt="A RadioMaster Zorro sends stick movements by radio to an ESP32-S3 board, which passes them over USB to an FPV simulator on a computer" width="100%" />
 
+**[Open the web flasher](https://thebravewarrior.github.io/ChiplessLRS-Dongle/)**: it installs everything from your browser, in Chrome or Edge on a computer.
+You need [a suitable board](#what-you-need), a USB cable and your binding phrase.
+
 There is no ExpressLRS receiver and no LoRa chip. The ESP32-S3 records raw samples with its own
 2.4 GHz Wi-Fi radio, decodes the ExpressLRS packets in software and appears on the computer as a
 game controller.
@@ -41,6 +44,39 @@ It combines two projects:
 | Telemetry ratio | 1:64 is tested |
 
 ## Flash it
+
+### In the browser (recommended)
+
+<a href="https://thebravewarrior.github.io/ChiplessLRS-Dongle/"><img src="docs/web-flasher.jpg" alt="The web flasher: a field for the binding phrase in front of an FPV simulator with a sunset and race gates" width="100%" /></a>
+
+The **[web flasher](https://thebravewarrior.github.io/ChiplessLRS-Dongle/)** writes the firmware and your binding phrase in one go. There is
+nothing to install and no serial terminal to open.
+
+1. Open **[thebravewarrior.github.io/ChiplessLRS-Dongle](https://thebravewarrior.github.io/ChiplessLRS-Dongle/)** in Chrome or Edge on a computer.
+2. Choose **New installation** and enter the binding phrase of your transmitter. Leave telemetry off, unless you have read
+   the warning above and want it.
+3. Hold BOOT while you plug the board in at its native USB port (often labeled "USB", not "UART" or "COM").
+4. Click **Connect and flash** and choose the port "USB JTAG/serial debug unit".
+5. When it is done, unplug the board, plug it in again and switch on the transmitter.
+6. Click **Fly it now**: the page shows your sticks and lets you fly through gates with them.
+7. Calibrate the controller in your simulator.
+
+**To update later,** plug the running dongle in without BOOT and choose **Update**. It keeps the binding phrase and the
+telemetry setting. The dongle restarts for flashing and gets another port, so the page asks you to choose a second time.
+
+**Your binding phrase stays in your browser.** The page calculates the binding from it and writes only that to the board.
+
+| Problem | What to try |
+| --- | --- |
+| The page says that the browser cannot reach USB serial ports | Use Chrome or Edge on a computer. Safari does not support this |
+| The board is not in the list | Try another USB cable, as some only charge, and the other USB port of the board |
+| It cannot connect, or the port is in use | Close serial monitors and other programs that use the board. Then unplug it and hold BOOT while you plug it in again |
+| The page warns about PSRAM | The board is probably not suitable, see [What you need](#what-you-need) |
+| Flashing worked, but the sticks do not move | Compare the [status LED](#status-led), the binding phrase and the [transmitter settings](#what-you-need) |
+
+### With esptool
+
+The same by hand, for other browsers or systems.
 
 1. Install esptool: `pip install esptool`
 2. Hold BOOT while you plug the board in at its native USB port (often labeled "USB", not "UART" or "COM").
@@ -159,10 +195,30 @@ idf.py -B build-joystick -DSDKCONFIG=build-joystick/sdkconfig -DIDF_TARGET=esp32
 
 Write `build-joystick/esp_sdr.bin` to 0x10000 as above.
 
+### Work on the web flasher
+
+It is a static page without a build step. To try changes, serve it at http://localhost:8000, where flashing works too:
+
+```
+python web/site.py
+```
+
+Its tests need [Node.js](https://nodejs.org/):
+
+```
+node --test web/test/*.test.js
+```
+
+A [GitHub workflow](.github/workflows/pages.yml) tests and publishes it when `web/` or `release/` changes on `main`. In a
+fork, first set the source to "GitHub Actions" under Settings, Pages.
+
+### Folders
+
 | Folder | Contents |
 | --- | --- |
 | [esp-sdr-main/](esp-sdr-main/) | Firmware source. The joystick is in `main/targets/esp32s3/`, its decoder in `main/targets/esp32c3/` |
 | [release/](release/) | Firmware images |
+| [web/](web/) | [Web flasher](#work-on-the-web-flasher) |
 | [docs/](docs/) | Pictures for this page |
 | [esp32c3-reader/](esp32c3-reader/) | Live radio reader for a computer with an ESP32-C3, unchanged from ChiplessLRS |
 
@@ -173,6 +229,8 @@ Write `build-joystick/esp_sdr.bin` to 0x10000 as above.
 - [ESP-SDR](https://espargos.net/espsdr/) by ESPARGOS: turns the ESP32's Wi-Fi receiver into a software-defined radio
 - [ExpressLRS](https://github.com/ExpressLRS/ExpressLRS): the protocol, and the LED colors
 - [gr-lora_sdr](https://github.com/tapparelj/gr-lora_sdr): the LoRa coding tables were checked against it
+- [esptool-js](https://github.com/espressif/esptool-js) (Apache-2.0): flashing in the browser
+- [Archivo](https://github.com/Omnibus-Type/Archivo) (OFL-1.1): the typeface of the web flasher
 - [TinyUSB](https://github.com/hathach/tinyusb) (MIT license): USB
 - The [ESP32-C3 reader](esp32c3-reader/) by misaelzapata: the two-bank recording method
 - [esp32-iq-tx](https://github.com/whstudio123/esp32-iq-tx): the register use of the transmitter
