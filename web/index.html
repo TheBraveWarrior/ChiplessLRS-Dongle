@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Only this site: the binding phrase cannot be sent anywhere. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>ChiplessLRS-Dongle flasher</title>
+<meta name="description" content="Turn an ESP32-S3 board into an ExpressLRS USB joystick for FPV simulators, from your browser.">
+<meta name="theme-color" content="#0b1030">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="vendor/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body data-state="idle">
+<canvas id="scene" aria-hidden="true"></canvas>
+
+<header class="bar">
+  <p>ChiplessLRS-Dongle</p>
+  <a href="https://github.com/TheBraveWarrior/ChiplessLRS-Dongle">Source on GitHub</a>
+</header>
+
+<main>
+<form id="form">
+  <section class="hero">
+    <div class="pitch">
+      <h1>Fly the simulator with your own transmitter</h1>
+      <p class="lead">This page turns a bare ESP32-S3 board into an ExpressLRS USB joystick. No receiver, no soldering, nothing to install.</p>
+
+      <p id="unsupported" class="notice error" hidden>This browser cannot reach USB serial ports. Open this page in Chrome or Edge on a computer.</p>
+      <noscript><p class="notice error">This page needs JavaScript.</p></noscript>
+
+      <fieldset class="modes">
+        <legend class="unseen">What to do</legend>
+        <label><input type="radio" name="mode" value="install" checked><span>New installation</span></label>
+        <label><input type="radio" name="mode" value="update"><span>Update</span></label>
+      </fieldset>
+
+      <div data-mode="install">
+        <label class="unseen" for="phrase">Binding phrase</label>
+        <div class="phrase">
+          <input id="phrase" type="password" placeholder="Your binding phrase" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="phrase-help phrase-warning">
+          <label class="show"><input id="show" type="checkbox"><span>Show</span></label>
+        </div>
+        <p id="phrase-warning" class="caution" role="status" hidden></p>
+        <p id="phrase-help" class="help">The same one as in your transmitter. It never leaves this browser. Type, and it lays out a race track of its own.</p>
+      </div>
+      <p data-mode="update" class="help" hidden>For a board that already runs this firmware. It keeps its binding phrase and settings.</p>
+
+      <button id="next" type="button">Next: plug in the board</button>
+      <p class="help safety"><strong>For simulators only.</strong> Do not use it to control a real aircraft, or anything else that can hurt someone.</p>
+    </div>
+  </section>
+
+  <section class="needs" aria-label="What you need">
+    <div>
+      <h2>Your board</h2>
+      <p>An ESP32-S3 with <strong>8 MB of octal PSRAM</strong> and native USB. An ESP32-S3-N16R8 board or a Seeed Studio XIAO ESP32-S3 is right.</p>
+    </div>
+    <div>
+      <h2>Your transmitter</h2>
+      <p>Any radio that transmits ExpressLRS, with these settings.</p>
+      <dl>
+        <div><dt>ExpressLRS</dt><dd>3.x, 2.4 GHz</dd></div>
+        <div><dt>Packet rate</dt><dd>250 Hz</dd></div>
+        <div><dt>Switch mode</dt><dd>Hybrid</dd></div>
+        <div><dt>Telemetry</dt><dd>1:64</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section id="connect" class="connect">
+    <svg class="board" viewBox="-50 0 490 700" role="img" aria-label="The board from above: the BOOT button is on the right below the metal module, and the two USB ports are at the bottom edge.">
+      <defs>
+        <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#d9dde4"/><stop offset=".45" stop-color="#a9b0bc"/><stop offset=".55" stop-color="#c8cdd6"/><stop offset="1" stop-color="#868e9c"/>
+        </linearGradient>
+        <linearGradient id="mask" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1c1e30"/><stop offset="1" stop-color="#101120"/></linearGradient>
+        <linearGradient id="steel" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#7f8795"/><stop offset=".3" stop-color="#dfe3ea"/><stop offset="1" stop-color="#8a92a0"/></linearGradient>
+        <radialGradient id="glow"><stop offset="0" stop-color="currentColor" stop-opacity=".95"/><stop offset=".25" stop-color="currentColor" stop-opacity=".4"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></radialGradient>
+        <clipPath id="can"><rect x="108" y="78" width="164" height="176" rx="5"/></clipPath>
+      </defs>
+      <g class="cable" transform="translate(106 0)"><g>
+        <path d="M137 640V760" stroke="#2a3242" stroke-width="17"/>
+        <rect x="112" y="590" width="50" height="66" rx="9" fill="#323b4d"/>
+        <rect x="120" y="566" width="34" height="28" rx="6" fill="url(#steel)"/>
+      </g></g>
+      <rect x="40" y="60" width="300" height="500" rx="8" fill="url(#mask)" stroke="#3b455a"/>
+      <g fill="none" stroke-linecap="round">
+        <path d="M59 86V540M321 86V540" stroke="#c9b27a" stroke-width="14" stroke-dasharray="0 22.7"/>
+        <path d="M59 86V540M321 86V540" stroke="#05070c" stroke-width="7" stroke-dasharray="0 22.7"/>
+      </g>
+      <g fill="none" stroke="#2b3548" stroke-width="1.5">
+        <path d="M120 268v28l-24 24v90M150 268v52l-20 20v28M190 268v60l14 14v120l-30 30v30M252 268v14M232 380v60l-14 14v64M80 440v40l24 24v20M290 330v120l-30 30v36"/>
+      </g>
+      <rect x="98" y="14" width="184" height="250" rx="4" fill="#10151f" stroke="#39435a"/>
+      <path d="M112 66V28h22v28h22V28h22v28h22V28h22v28h22V28h24" fill="none" stroke="#c9b27a" stroke-width="5"/>
+      <path d="M98 88V252M282 88V252" stroke="#c9b27a" stroke-width="7" stroke-dasharray="6 6"/>
+      <rect x="108" y="78" width="164" height="176" rx="5" fill="url(#metal)"/>
+      <g clip-path="url(#can)"><rect id="fill" class="fill" x="108" y="78" width="164" height="176"/></g>
+      <g class="engraved" text-anchor="middle"><g class="face"><circle cx="164" cy="132" r="10"/><circle cx="216" cy="132" r="10"/><path d="M172 154q18 20 36 0Z" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/><g fill="#fff"><circle cx="167" cy="128" r="3.4"/><circle cx="219" cy="128" r="3.4"/></g><g fill="#ff8fa8" opacity=".65"><circle cx="146" cy="150" r="7.5"/><circle cx="234" cy="150" r="7.5"/></g></g>
+        <text x="190" y="212" class="model">ESP32-S3</text><text x="190" y="233" class="memory">N16R8</text></g>
+      <text id="percent" class="percent" x="190" y="186" text-anchor="middle"></text>
+      <g>
+        <rect x="84" y="318" width="34" height="50" rx="3" fill="#1d2433" stroke="#46516a"/>
+        <rect x="118" y="326" width="18" height="34" fill="url(#steel)"/>
+        <rect x="150" y="372" width="30" height="13" rx="2" fill="#8a6f55"/><rect x="150" y="296" width="30" height="13" rx="2" fill="#8a6f55"/>
+        <rect x="222" y="472" width="32" height="32" rx="2" fill="#151b28" stroke="#46516a"/>
+        <path d="M112 486v22M134 486v22M156 486v22" stroke="#2f394d" stroke-width="11"/>
+        <circle cx="206" cy="424" r="4" fill="#ff4b3e"/>
+      </g>
+      <g class="button"><rect x="222" y="290" width="42" height="32" rx="4" fill="url(#steel)"/><circle cx="243" cy="306" r="9" fill="#1a202d"/></g>
+      <g class="button boot"><rect x="222" y="338" width="42" height="32" rx="4" fill="url(#steel)"/><circle class="cap" cx="243" cy="354" r="9" fill="#1a202d"/><circle class="ring" cx="243" cy="354" r="25"/></g>
+      <g class="led"><circle class="halo" cx="122" cy="430" r="110" fill="url(#glow)"/><rect x="100" y="408" width="44" height="44" rx="4" fill="#e6e2d8"/><circle class="lamp" cx="122" cy="430" r="15"/></g>
+      <rect x="106" y="516" width="62" height="56" rx="8" fill="url(#steel)"/><rect x="212" y="516" width="62" height="56" rx="8" fill="url(#steel)"/>
+      <g class="callouts">
+        <path d="M270 354H362"/><text x="370" y="360">BOOT</text>
+        <path d="M94 430H8"/><text x="0" y="436" text-anchor="end">LED</text>
+        <text x="137" y="550" text-anchor="middle" class="port">UART</text><text x="243" y="550" text-anchor="middle" class="port">USB</text>
+      </g>
+    </svg>
+
+    <div class="task">
+      <h2>Plug it in, then flash</h2>
+      <ol>
+        <li>Hold down <strong>BOOT</strong> on the board.</li>
+        <li>Plug it in at the port marked <strong>USB</strong>, not UART or COM. Which one that is depends on the board.</li>
+        <li>Let go, click the button and choose “USB JTAG/serial debug unit”.</li>
+      </ol>
+      <p class="help">Does it run this firmware already? Then plug it in without BOOT and choose “Chipless ELRS Dongle”.</p>
+
+      <div class="telemetry" data-mode="install">
+        <label class="switch"><input id="telemetry" type="checkbox"><span>Send telemetry to the transmitter</span></label>
+        <p class="help">Leave it off if you are unsure: the joystick works the same, the transmitter just never shows a connection. With telemetry the board transmits. Its power and unwanted emissions were never measured and nothing is certified. You are responsible for following the radio rules where you live.</p>
+      </div>
+
+      <button id="start" type="submit">Connect and flash</button>
+      <progress id="progress" max="1" value="0" aria-label="Writing" hidden></progress>
+      <p id="status" class="notice" role="status" hidden></p>
+      <button id="try" type="button" hidden>Fly it now</button>
+      <div id="confirm" class="notice caution" role="alertdialog" aria-labelledby="confirm-text" hidden>
+        <p id="confirm-text"></p>
+        <button id="confirm-yes" type="button">Flash anyway</button>
+        <button id="confirm-no" type="button" class="quiet">Stop</button>
+      </div>
+      <details>
+        <summary>Technical log</summary>
+        <pre id="log" tabindex="0"></pre>
+      </details>
+    </div>
+  </section>
+</form>
+
+<section id="fly" class="fly">
+  <div class="intro">
+    <h2>Now fly it</h2>
+    <p>Unplug the board, plug it in again and switch on the transmitter. Reception starts after about 10 seconds. Then the sticks fly this page: throttle is your speed, roll takes you to the next gate.</p>
+    <p id="gamepad-hint" class="waiting">Waiting for the joystick. Push a stick all the way.</p>
+    <p id="gamepad-found" class="found" hidden>You have the sticks. Gates flown: <strong id="flown">0</strong></p>
+  </div>
+  <div id="channels" class="channels" aria-hidden="true">
+    <svg class="sticks" viewBox="0 0 460 220">
+      <g id="stick-left" transform="translate(110 110)"></g>
+      <g id="stick-right" transform="translate(350 110)"></g>
+    </svg>
+    <div id="switches"></div>
+  </div>
+  <div class="lights">
+    <h3>What the LED says</h3>
+    <ul>
+      <li><i class="unbound"></i>Two short flashes: no binding phrase stored</li>
+      <li><i class="searching"></i>Slow blinking: searching, no signal yet</li>
+      <li><i class="found-signal"></i>Dim blue: signal found, not confirmed yet</li>
+      <li><i class="connected"></i>Blue: connected at 250 Hz</li>
+    </ul>
+    <p class="help">For boards with an RGB LED on GPIO 48. No sticks here although the LED is blue? Some browsers do not show every controller, so look in your simulator too.</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>Based on <a href="https://github.com/HoarderSam/ChiplessLRS">ChiplessLRS</a> by HoarderSam. GPL-3.0. <span id="version"></span></p>
+  <p>Flashing by <a href="https://github.com/espressif/esptool-js">esptool-js</a> (<a href="vendor/esptool-js-LICENSE.txt">Apache-2.0</a>), typeface <a href="https://github.com/Omnibus-Type/Archivo">Archivo</a> (<a href="vendor/archivo-LICENSE.txt">OFL-1.1</a>). Not affiliated with ExpressLRS or Espressif.</p>
+</footer>
+</body>
+</html>
