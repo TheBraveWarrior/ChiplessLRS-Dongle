@@ -369,7 +369,7 @@ static void follow_answer(follow_t *f, int64_t when) {
     do follow_pump(f);
     while (esp_timer_get_time() < when);
     const int64_t start = esp_timer_get_time();
-    if (ready) lora_tx_packet(symbols, f->cfo);
+    if (ready) lora_tx_packet(symbols, f->cfo, elrs_mirrored(f->uid));
     lora_tx_end();
     if (f->gain >= 0) (void)follow_chip_gain(f->gain); /* sending has changed it */
     f->channel = 255; /* tune again */
@@ -590,7 +590,7 @@ static const char *follow_run(const uint8_t uid[4], unsigned seconds) {
     f->automatic = !seconds;
     f->telemetry = FOLLOW_CAN_ANSWER && elrs_telemetry_load();
     if (!output_begin()) return OUTPUT_ERROR;
-    lora_init();
+    lora_init(elrs_mirrored(uid));
     follow_watchdog(f, true);
     /* Leave the pin alone if a GPIO command drives it. */
     f->led_ours = burst_gpio_unused(FOLLOW_LED_GPIO);

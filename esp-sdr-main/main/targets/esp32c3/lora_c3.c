@@ -36,6 +36,7 @@ uint32_t lora_cycles[4], lora_wrong; /* sums, blanking and chirp, FFT, search */
 static int16_t cosine[TURN]; /* Q14 */
 static uint8_t reversed[CHIPS];
 static int32_t table_cfo;
+static bool mirror; /* decode the conjugate, whose carrier offset is the negative one */
 typedef struct { int16_t re, im; } ci16_t;
 typedef struct { int32_t re, im; } ci32_t;
 static ci16_t ups[CHIPS], downs[CHIPS], twiddle[CHIPS / 2];
@@ -44,6 +45,7 @@ static ci16_t unit(int32_t phase) {
     return (ci16_t){cosine[phase & (TURN - 1)], cosine[(phase - TURN / 4) & (TURN - 1)]};
 }
 static void set_cfo(int32_t cfo) {
+    if (mirror) cfo = -cfo;
     if (cfo == table_cfo) return;
     table_cfo = cfo;
     for (int t = 0; t < CHIPS; t++) {
@@ -52,7 +54,8 @@ static void set_cfo(int32_t cfo) {
         downs[t] = unit(carrier + chirp);
     }
 }
-void lora_init(void) {
+void lora_init(bool mirrored) {
+    mirror = mirrored;
     for (int i = 0; i < TURN; i++) cosine[i] = (int16_t)lrintf(16384 * cosf(6.2831853f * i / TURN));
     for (int i = 0; i < CHIPS; i++) {
         int r = 0;
@@ -132,8 +135,10 @@ static inline int32_t size(ci32_t v) { /* magnitude within 7% */
 
 /* The channel is a quarter of the sample rate up, so the phase of a chip depends on i % 4. */
 static inline ci32_t turned(uint32_t i, int32_t re, int32_t im) {
-    return !(i & 2) ? (!(i & 1) ? (ci32_t){re, im} : (ci32_t){im, -re})
-                    : (!(i & 1) ? (ci32_t){-re, -im} : (ci32_t){-im, re});
+    ci32_t v = !(i & 2) ? (!(i & 1) ? (ci32_t){re, im} : (ci32_t){im, -re})
+                        : (!(i & 1) ? (ci32_t){-re, -im} : (ci32_t){-im, re});
+    if (mirror) v.im = -v.im;
+    return v;
 }
 
 int32_t lora_decibel(uint32_t v) {
@@ -490,7 +495,7 @@ void IRAM_ATTR lora_track_begin(const uint32_t *iq, uint32_t n, lora_packet_t *p
         if (d.bin >= 0 && d.quality > 40 && absolute(ed) < FAR * 256) {
             const int32_t carrier = (late + ed) / 2;
             late -= carrier;
-            p->cfo += carrier / 4;
+            p->cfo += mirror ? -carrier / 4 : carrier / 4;
         }
     }
     track.sure = ga && gb && pair;
@@ -594,7 +599,8 @@ bool lora_find(const uint32_t *iq, uint32_t n, int32_t boundary, lora_packet_t *
     const symbol_t c = symbol(iq, n, at + 2 * LORA_SYMBOL, true, true, NULL);
     const symbol_t d = symbol(iq, n, at + 3 * LORA_SYMBOL, true, true, NULL);
     if (c.bin < 0 || d.bin < 0) return false;
-    p->cfo = around(c.quality > d.quality ? c.peak : d.peak) / 2;
-    p->start = at + p->cfo - LORA_PREAMBLE * LORA_SYMBOL;
+    const int32_t cfo = around(c.quality > d.quality ? c.peak : d.peak) / 2;
+    p->cfo = mirror ? -cfo : cfo;
+    p->start = at + cfo - LORA_PREAMBLE * LORA_SYMBOL;
     return lora_track(iq, n, p);
 }
