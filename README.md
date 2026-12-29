@@ -7,6 +7,10 @@
 **[Open the web flasher](https://thebravewarrior.github.io/ChiplessLRS-Dongle/)**: it installs everything from your browser, in Chrome or Edge on a computer.
 You need [a suitable board](#what-you-need), a USB cable and your binding phrase.
 
+> [!IMPORTANT]
+> **Set your transmitter to a packet rate of 250 Hz.** It is the only rate that works. At any other, such as 50, 150,
+> 500, F500 or D250, the dongle finds no signal and the sticks do not move.
+
 There is no ExpressLRS receiver and no LoRa chip. The ESP32-S3 records raw samples with its own
 2.4 GHz Wi-Fi radio, decodes the ExpressLRS packets in software and appears on the computer as a
 game controller.
@@ -39,9 +43,12 @@ It combines two projects:
 
 | Setting | Value |
 | --- | --- |
-| Packet rate | 250 Hz. Others, including the F and D rates, are not supported |
+| **Packet rate** | **250 Hz, nothing else.** The F and D rates do not work either, not even D250 |
 | Switch mode | Hybrid is tested. Wide is supported but was not tested with this version |
 | Telemetry ratio | 1:64 is tested |
+
+You can change these in the ExpressLRS Lua script on the transmitter. If you use another packet rate for your aircraft,
+remember to set it back before you fly.
 
 ## Flash it
 
@@ -57,7 +64,7 @@ nothing to install and no serial terminal to open.
    the warning above and want it.
 3. Hold BOOT while you plug the board in at its native USB port (often labeled "USB", not "UART" or "COM").
 4. Click **Connect and flash** and choose the port "USB JTAG/serial debug unit".
-5. When it is done, unplug the board, plug it in again and switch on the transmitter.
+5. When it is done, unplug the board, plug it in again and switch on the transmitter, set to **250 Hz**.
 6. Click **Fly it now**: the page shows your sticks and lets you fly through gates with them.
 7. Calibrate the controller in your simulator.
 
@@ -72,7 +79,7 @@ telemetry setting. The dongle restarts for flashing and gets another port, so th
 | The board is not in the list | Try another USB cable, as some only charge, and the other USB port of the board |
 | It cannot connect, or the port is in use | Close serial monitors and other programs that use the board. Then unplug it and hold BOOT while you plug it in again |
 | The page warns about PSRAM | The board is probably not suitable, see [What you need](#what-you-need) |
-| Flashing worked, but the sticks do not move | Compare the [status LED](#status-led), the binding phrase and the [transmitter settings](#what-you-need) |
+| Flashing worked, but the sticks do not move | First check that the packet rate is **250 Hz**. Then compare the [status LED](#status-led), the binding phrase and the [transmitter settings](#what-you-need) |
 
 ### With esptool
 
@@ -129,7 +136,7 @@ On boards with an RGB LED (WS2812) on GPIO 48, it uses the colors of an ExpressL
 | --- | --- |
 | Rainbow | Starting, or not connected to a computer |
 | Two short orange flashes, pause | No binding phrase stored |
-| Orange, half a second on and off | Searching, no signal |
+| Orange, half a second on and off | Searching, no signal. If it stays like this, check that the packet rate is 250 Hz |
 | Dim blue | Signal found, not confirmed yet |
 | Blue | Connected at 250 Hz |
 | Off | Paused by a serial command, for about 10 seconds |
@@ -167,7 +174,7 @@ In a later test at close range with telemetry off, all 8625 packets in 35 second
 - It was tested with **one board and one transmitter**. Other combinations may need changes.
 - **Range was not measured.** The link held while the transmitter was carried around, but expect less range than with
   a real receiver. There was no side by side comparison with one.
-- Only ExpressLRS 3.x at 250 Hz.
+- **Only ExpressLRS 3.x at 250 Hz.** The dongle does not look for other packet rates.
 - For the first 10 to 15 seconds after connecting with telemetry, the transmitter can use half of the packets for its
   own data. The sticks then update about 110 times per second.
 - The firmware relies on undocumented parts of the chip and of Espressif's Wi-Fi library, and is tied to ESP-IDF 6.2.
